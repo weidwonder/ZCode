@@ -114,7 +114,8 @@ import {
   InternalChannels,
 } from "@zcode/shared";
 import { logger, webRemoteControlRelayLogger, flushLocalTtftLogs } from "./logger.js";
-import { createLocalTaskApi } from "./localTaskApi.js";
+import { createLocalTaskApi, syncLocalTaskApiOpenWorkspaces } from "./localTaskApi.js";
+import { collectViewedTaskIds } from "./localTaskApiReclaim.js";
 import type { Server } from "node:http";
 import { markMainLaunchAppReady } from "./desktopLaunchMarks.js";
 import { createCuaPipFocusRouter, resolveCuaPipWindowKey } from "./cuaPipFocusRouter.js";
@@ -984,6 +985,8 @@ function resolveCronDispatchHost(): ElectronUtilityProcess | null {
 // 本机任务 API：Main 内全应用唯一监听；workspace→Host 路由用 taskRealtimeBus
 // 的 hosts 注册表（workspaceKey = 本地 workspacePath），任务业务在窗口 Host。
 let localTaskApiServer: Server | null = null;
+/** 本机任务 API 空闲回收的「正在查看」推断：窗口键（webContents.id，同 SyncActiveTaskSession）→ 激活任务。 */
+const localTaskApiActiveTaskByWindowKey = new Map<number, string | null>();
 const disposingHostProcessTimers = new WeakMap<
   ElectronUtilityProcess,
   ReturnType<typeof setTimeout>
@@ -2740,6 +2743,11 @@ app.whenReady().then(async () => {
       });
       return "opened";
     },
+    viewedTaskIds: () =>
+      collectViewedTaskIds(
+        getApplicationWindowsExcludingCuaIndicator(),
+        localTaskApiActiveTaskByWindowKey,
+      ),
     zcodeVersion: ZCODE_VERSION || app.getVersion(),
     logger,
   }).then((server) => {
@@ -3024,13 +3032,16 @@ app.whenReady().then(async () => {
     executeDesktopCommand: executeDesktopCommandForApp,
     acknowledgePostUpdateReleaseNotes: (version) =>
       acknowledgePostUpdateReleaseNotes(version, mainSettingService),
-    syncActiveTaskSession: (windowId, sessionId) =>
-      cuaPipFocusRouter.updateActiveSession(windowId, sessionId),
+    syncActiveTaskSession: (windowId, sessionId) => {
+      cuaPipFocusRouter.updateActiveSession(windowId, sessionId);
+      localTaskApiActiveTaskByWindowKey.set(windowId, sessionId);
+    },
     syncTaskRealtimeWorkspaceKeys: (windowId, workspaceKeys) => {
       const hostId = windowTaskRealtimeHostIdMap.get(windowId);
       if (hostId) {
         taskRealtimeBus.updateHostWorkspaceKeys(hostId, workspaceKeys);
       }
+      syncLocalTaskApiOpenWorkspaces();
     },
     getUpdateState: getAutoUpdaterState,
     openUpdateStatusWindow,
@@ -3237,6 +3248,8 @@ app.on("browser-window-created", (_, win) => {
     browserGuestManager.closeWindow(win.id);
     windowWorkspaceMap.delete(win.id);
     windowTaskRealtimeHostIdMap.delete(win.id);
+    localTaskApiActiveTaskByWindowKey.delete(windowWebContentsId);
+    syncLocalTaskApiOpenWorkspaces();
     if (windowUnreadCountMap.delete(win.id)) {
       syncApplicationUnreadBadge(windowUnreadCountMap);
     }

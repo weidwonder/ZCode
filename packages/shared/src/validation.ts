@@ -1324,8 +1324,19 @@ export const localTaskApiRequestOpSchema = z.discriminatedUnion("kind", [
       workspacePath: nonEmptyStringSchema,
     })
     .strict(),
+  /** Main 内部 op（不对 HTTP 暴露）：自动打开的 workspace 空闲到点后请 Host 判定并回收 agent 进程；
+   * viewedTaskIds 是可见且未最小化窗口的激活任务，Host 据 getTaskMeta 判断其中是否有本 workspace 的。 */
+  z
+    .object({
+      kind: z.literal("reclaim"),
+      workspacePath: nonEmptyStringSchema,
+      viewedTaskIds: z.array(nonEmptyStringSchema),
+    })
+    .strict(),
 ]);
 export type LocalTaskApiRequestOp = z.infer<typeof localTaskApiRequestOpSchema>;
+/** HTTP 路由派发的 op：不含 Main 内部的 reclaim。 */
+export type LocalTaskApiHttpOp = Exclude<LocalTaskApiRequestOp, { kind: "reclaim" }>;
 
 export const hostLocalTaskApiRequestMessageSchema = z
   .object({
