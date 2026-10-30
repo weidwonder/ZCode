@@ -48,6 +48,7 @@ import {
   isReadonlyAgentSessionKind,
   zcodeUserMessageInfoSchema,
 } from "../src/zcode-protocol-legacy-types.js";
+import { hostLocalTaskApiRequestMessageSchema } from "../src/validation.js";
 import { conversationRowSchema, workflowLaunchMetaSchema } from "../src/zcode-protocol-v4/rows.js";
 import { errorAttributionSchema } from "../src/zcode-protocol-v4/snapshot.js";
 
@@ -2975,5 +2976,26 @@ describe("session kind policies", () => {
   ] as const)("%s preserves its project/list and input policy", (kind, auxiliary, readonly) => {
     expect(isAuxiliarySessionKind(kind)).toBe(auxiliary);
     expect(isReadonlyAgentSessionKind(kind)).toBe(readonly);
+  });
+});
+
+describe("hostLocalTaskApiRequestMessageSchema autoOpened", () => {
+  const base = {
+    type: "local-task-api-request",
+    requestId: "r1",
+    op: { kind: "list", workspacePath: "/ws" },
+  };
+
+  it("autoOpened 可省略，布尔值通过，非布尔拒绝，未知字段仍被 strict 拒绝", () => {
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse(base).success).toBe(true);
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: true }).success).toBe(
+      true,
+    );
+    expect(
+      hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: "yes" }).success,
+    ).toBe(false);
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, extra: 1 }).success).toBe(
+      false,
+    );
   });
 });
