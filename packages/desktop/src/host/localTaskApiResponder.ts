@@ -71,6 +71,12 @@ interface TaskEventBuffer {
   lastFailedAt?: number;
 }
 
+interface RequestActivity {
+  inFlight: number;
+  arrivals: number;
+  reclaimChecks: number;
+}
+
 export interface LocalTaskApiResponder {
   handleRequest(msg: HostLocalTaskApiRequestMessage): Promise<void>;
 }
@@ -146,8 +152,28 @@ export function createLocalTaskApiResponder(deps: {
     maxIssuedSeq = Math.max(now(), maxIssuedSeq + 1);
     return maxIssuedSeq;
   }
+  /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
+  const reclaimingWorkspaces = new Map<string, Promise<void>>();
+  /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收），
+   * reclaimChecks 为进行中的回收判定数。三者都归零时删除条目，不长驻累积。 */
+  const requestActivity = new Map<string, RequestActivity>();
+
+  function activityOf(workspacePath: string): RequestActivity {
+    let activity = requestActivity.get(workspacePath);
+    if (!activity) {
+      activity = { inFlight: 0, arrivals: 0, reclaimChecks: 0 };
+      requestActivity.set(workspacePath, activity);
+    }
+    return activity;
+  }
+
+  function dropIdleActivity(workspacePath: string, activity: RequestActivity): void {
+    if (activity.inFlight > 0 || activity.reclaimChecks > 0) return;
+    if (requestActivity.get(workspacePath) === activity) requestActivity.delete(workspacePath);
+  }
+
   /** reclaim op（Main 内部，FR-021）：自动打开的 workspace 空闲到点后由 Main 发来。查看中任务、
-   * 未结束任务（含等权限/输入）任一命中即回 busy（Main 顺延再判）；都没有则
+   * 未结束任务（含等权限/输入）、判定期间的请求活动任一命中即回 busy（Main 顺延再判）；都没有则
    * 停掉该 workspace 的 agent 进程并释放本 API 的事件缓冲，回 released。回收是 best-effort：
    * 之后任何请求或 GUI 操作会惰性重新拉起，会话已落盘。 */
   async function reclaimWorkspace(
@@ -156,6 +182,9 @@ export function createLocalTaskApiResponder(deps: {
   ): Promise<{ outcome: "released" } | { outcome: "busy"; reason: string }> {
     const { workspacePath } = op;
     const ws = workspaceLogId(workspacePath);
+    const activity = activityOf(workspacePath);
+    activity.reclaimChecks += 1;
+    const arrivalsAtStart = activity.arrivals;
     const busy = (reason: string) => ({ outcome: "busy" as const, reason });
     try {
       for (const taskId of op.viewedTaskIds) {
@@ -164,12 +193,26 @@ export function createLocalTaskApiResponder(deps: {
       }
       const unfinished = await countUnfinishedTasks(taskService, workspacePath);
       if (unfinished > 0) return busy("unfinished");
-      await taskService.releaseWorkspacePreparation({
+      if (activity.inFlight > 0 || activity.arrivals !== arrivalsAtStart) return busy("activity");
+      // 判定通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
+      // 不会撞上正在销毁的 runtime。闸覆盖「release + 释放缓冲」整段：等闸的请求重建的缓冲
+      // 与订阅不会被本次释放误删。
+      const releasing = taskService
+        .releaseWorkspacePreparation({ workspacePath, provider: ZCODE_AGENT_PROVIDER })
+        .then(() => releaseWorkspaceBuffers(workspacePath));
+      reclaimingWorkspaces.set(
         workspacePath,
-        provider: ZCODE_AGENT_PROVIDER,
-      });
-      releaseWorkspaceBuffers(workspacePath);
-      return { outcome: "released" };
+        releasing.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      try {
+        await releasing;
+        return { outcome: "released" };
+      } finally {
+        reclaimingWorkspaces.delete(workspacePath);
+      }
     } catch (error) {
       // 服务层错误文本可能带路径：替换成短标识再落日志。
       const message = (error instanceof Error ? error.message : String(error))
@@ -177,6 +220,9 @@ export function createLocalTaskApiResponder(deps: {
         .join(`<ws:${ws}>`);
       deps.log?.(`local task api: reclaim auto-opened workspace failed ws=${ws}: ${message}`);
       return { outcome: "busy", reason: "failed" };
+    } finally {
+      activity.reclaimChecks -= 1;
+      dropIdleActivity(workspacePath, activity);
     }
   }
 
@@ -696,24 +742,34 @@ export function createLocalTaskApiResponder(deps: {
         reply(msg.requestId, true, 200, await reclaimWorkspace(taskService, op));
         return;
       }
-      const services = deps.getServices();
-      const taskService = services?.getOptional(IZCodeTaskService) ?? null;
-      if (!taskService) {
-        reply(msg.requestId, true, 503, { error: "unavailable_host" });
-        return;
-      }
-      const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+      // 到达即计入活动（同步、先于等回收闸）：判定中的 reclaim 据此放弃本轮。
+      const activity = activityOf(op.workspacePath);
+      activity.arrivals += 1;
+      activity.inFlight += 1;
       try {
-        const { status, body } = await dispatch(taskService, modelSelectionService, op);
-        reply(msg.requestId, true, status, body);
-      } catch (error) {
-        // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
-        deps.log?.(
-          `local task api op failed (${op.kind} ${msg.requestId}): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        await reclaimingWorkspaces.get(op.workspacePath);
+        const services = deps.getServices();
+        const taskService = services?.getOptional(IZCodeTaskService) ?? null;
+        if (!taskService) {
+          reply(msg.requestId, true, 503, { error: "unavailable_host" });
+          return;
+        }
+        const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+        try {
+          const { status, body } = await dispatch(taskService, modelSelectionService, op);
+          reply(msg.requestId, true, status, body);
+        } catch (error) {
+          // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
+          deps.log?.(
+            `local task api op failed (${op.kind} ${msg.requestId}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        }
+      } finally {
+        activity.inFlight -= 1;
+        dropIdleActivity(op.workspacePath, activity);
       }
     },
   };

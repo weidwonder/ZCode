@@ -1604,6 +1604,13 @@ describe("localTaskApiResponder", () => {
       request(id, { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds });
     const replyOf = (posted: HostLocalTaskApiResponseMessage[], id: string) =>
       posted.find((message) => message.requestId === id);
+    function deferred<T>() {
+      let resolve: (value: T) => void = () => {};
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    }
 
     it("无未结束任务、无查看中任务、无在飞请求 → releaseWorkspacePreparation 恰一次，回 released", async () => {
       const { responder, mock, posted } = createHarness();
@@ -1694,6 +1701,113 @@ describe("localTaskApiResponder", () => {
       await responder.handleRequest(reclaimRequest("rc3", []));
       expect(replyOf(posted, "rc3")).toMatchObject({ body: { outcome: "released" } });
       expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
+    });
+
+    it("有在飞请求 → busy activity，不回收；在飞请求结清后 released", async () => {
+      const listing = deferred<never[]>();
+      const { responder, mock, posted } = createHarness({
+        listTasks: vi.fn(() => listing.promise),
+      });
+      const inFlight = responder.handleRequest(request("r1", listOp));
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "activity" },
+      });
+      listing.resolve([]);
+      await inFlight;
+      await responder.handleRequest(reclaimRequest("rc2"));
+      expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("判定期间有新请求到达（已处理完）→ busy activity，本轮不回收", async () => {
+      const activeCheck = deferred<string[]>();
+      let calls = 0;
+      const { responder, mock, posted } = createHarness({
+        listActiveTaskIds: vi.fn(() => {
+          calls += 1;
+          // 第 1 次是 reclaim 的未结束判定，挂起到测试放行；其余（list op 自己）立即返回。
+          return calls === 1 ? activeCheck.promise : Promise.resolve([]);
+        }),
+      });
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await responder.handleRequest(request("r2", listOp));
+      activeCheck.resolve([]);
+      await reclaiming;
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "activity" },
+      });
+    });
+
+    it("release 进行中到达的请求等回收结清后才进入服务层", async () => {
+      const releasing = deferred<void>();
+      const { responder, mock, posted } = createHarness({
+        releaseWorkspacePreparation: vi.fn(() => releasing.promise),
+      });
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await vi.waitFor(() => expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1));
+
+      const during = responder.handleRequest(request("r-during", listOp));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(mock.listTasks).not.toHaveBeenCalled();
+      expect(replyOf(posted, "r-during")).toBeUndefined();
+
+      releasing.resolve();
+      await reclaiming;
+      await during;
+      expect(mock.listTasks).toHaveBeenCalledTimes(1);
+      expect(replyOf(posted, "r-during")).toBeDefined();
+      expect(replyOf(posted, "rc1")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("回收闸覆盖释放缓冲整段：回收进行中到达的 send 在回收结束后新建的订阅不被释放、照常收事件", async () => {
+      // 防的回归：把释放缓冲挪到闸外（闸只盖 release）并在两者之间插入 await，等闸的 send 会先重建
+      // 缓冲与订阅、随后被本次释放误删。现有实现下微任务顺序本就安全，本用例不证明修复的必要性。
+      const releasing = deferred<void>();
+      const disposes: Array<ReturnType<typeof vi.fn>> = [];
+      const { responder, mock, posted, eventListeners } = createHarness({
+        releaseWorkspacePreparation: vi.fn(() => releasing.promise),
+        onDynamicTaskEvent: vi.fn(() => (listener: (event: unknown) => void) => {
+          eventListeners.push(listener);
+          const dispose = vi.fn();
+          disposes.push(dispose);
+          return { dispose };
+        }),
+      });
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await vi.waitFor(() => expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1));
+      const during = responder.handleRequest(
+        request("r-send", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      releasing.resolve();
+      await reclaiming;
+      await during;
+
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(2);
+      expect(disposes[0]).toHaveBeenCalledTimes(1);
+      expect(disposes[1]).not.toHaveBeenCalled();
+      eventListeners.at(-1)!({ type: "task_run_started", turnId: "n1" });
+      await responder.handleRequest(
+        request("r-events", {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after: 0,
+          waitMs: 0,
+        }),
+      );
+      const body = replyOf(posted, "r-events")!.body as { events: Array<{ type: string }> };
+      expect(body.events.map((event) => event.type)).toContain("turn.started");
     });
 
     it("回收成功后释放该 workspace 的事件缓冲与流订阅：再发消息新建缓冲、订阅 +1，旧水位回 resync", async () => {
