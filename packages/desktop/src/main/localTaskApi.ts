@@ -130,12 +130,14 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
     // requestId 先生成：open 等待期的 warn 日志用它关联（与 dispatch failed 同口径）。
     const requestId = randomUUID();
     let host = deps.resolveHost(workspacePath);
+    let autoOpened = false;
     if (!host && deps.ensureWorkspaceReady) {
       // workspace 未打开：注入了自动打开时先打开并有界等待 Host 注册（同 workspace 并发去重），
       // 结果非 ready 直接以对应错误码应答（blocked/timeout → 409 族，invalid → 400）。
       const ready = await deps.ensureWorkspaceReady(workspacePath, requestId);
       if (ready.kind !== "ready") return { status: ready.status, body: ready.body };
       host = ready.host;
+      autoOpened = ready.autoOpened === true;
     }
     if (!host) {
       return { status: 409, body: { error: "workspace_not_open" } };
@@ -150,7 +152,12 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
       timer.unref?.();
       pending.set(requestId, { resolve, timer, host });
       try {
-        host.postMessage({ type: HostMessageTypes.LocalTaskApiRequest, requestId, op });
+        host.postMessage({
+          type: HostMessageTypes.LocalTaskApiRequest,
+          requestId,
+          op,
+          ...(autoOpened ? { autoOpened: true } : {}),
+        });
       } catch {
         pending.delete(requestId);
         clearTimeout(timer);

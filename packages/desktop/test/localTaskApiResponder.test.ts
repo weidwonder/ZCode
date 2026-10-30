@@ -22,6 +22,7 @@ interface Harness {
 function createHarness(
   overrides: Record<string, unknown> = {},
   modelSelectionService?: { getView: (input?: { selection: unknown }) => Promise<unknown> },
+  autoOpenedReclaimDelayMs?: number,
 ): Harness {
   const eventListeners: Array<(event: unknown) => void> = [];
   const terminalListeners: Array<(outcome: unknown) => void> = [];
@@ -36,6 +37,7 @@ function createHarness(
       mode: "code",
     })),
     sendPrompt: vi.fn(async () => undefined),
+    releaseWorkspacePreparation: vi.fn(async () => undefined),
     stopGeneration: vi.fn(async () => undefined),
     getTaskSnapshot: vi.fn(async () => null),
     // send/stop/events op 现在先过归属校验：默认放行（meta 存在），否则三个 op 全 404。
@@ -73,6 +75,7 @@ function createHarness(
     log,
     // 终态修剪走真实 timer；小值让修剪用例 20ms 内完成。
     terminalPruneDelayMs: 10,
+    ...(autoOpenedReclaimDelayMs !== undefined ? { autoOpenedReclaimDelayMs } : {}),
   });
   return { responder, posted, eventListeners, terminalListeners, mock, log };
 }
@@ -1242,6 +1245,83 @@ describe("localTaskApiResponder", () => {
       ok: true,
       status: 400,
       body: { error: "invalid_model_selection", message: "provider-not-found" },
+    });
+  });
+
+  describe("自动打开 workspace 的空闲回收", () => {
+    const RECLAIM_MS = 30;
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const listOp = { kind: "list", workspacePath: WORKSPACE } as const;
+    const autoOpenedRequest = (id: string) => ({ ...request(id, listOp), autoOpened: true });
+
+    it("autoOpened 的 workspace 空闲到点后回收 agent 进程", async () => {
+      const { responder, mock } = createHarness({}, undefined, RECLAIM_MS);
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledWith({
+        workspacePath: WORKSPACE,
+        provider: "glm",
+      });
+    });
+
+    it("非 autoOpened 的 workspace（用户手动打开）永不回收", async () => {
+      const { responder, mock } = createHarness({}, undefined, RECLAIM_MS);
+      await responder.handleRequest(request("r1", listOp));
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(mock.listActiveTaskIds).toHaveBeenCalledTimes(1); // 仅 list op 自己的那次
+    });
+
+    it("到点仍有未终态任务：不回收并顺延，任务结束后再回收", async () => {
+      let active = ["task-busy"];
+      const { responder, mock } = createHarness(
+        { listActiveTaskIds: vi.fn(async () => active) },
+        undefined,
+        RECLAIM_MS,
+      );
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      active = [];
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+    });
+
+    it("新请求重置计时：持续有请求时不回收", async () => {
+      const { responder, mock } = createHarness({}, undefined, RECLAIM_MS * 2);
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      for (let i = 0; i < 4; i += 1) {
+        await sleep(RECLAIM_MS);
+        // 不带 autoOpened 标注的后续请求同样推迟回收（标记只增不减）。
+        await responder.handleRequest(request(`r-more-${i}`, listOp));
+      }
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      await sleep(RECLAIM_MS * 6);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+    });
+
+    it("回收后再有请求会重新排期，agent 被惰性拉起后仍会再次回收", async () => {
+      const { responder, mock } = createHarness({}, undefined, RECLAIM_MS);
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      await responder.handleRequest(request("r2", listOp));
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
+    });
+
+    it("回收失败只记日志，不抛出", async () => {
+      const { responder, mock, log } = createHarness(
+        { releaseWorkspacePreparation: vi.fn(async () => Promise.reject(new Error("boom"))) },
+        undefined,
+        RECLAIM_MS,
+      );
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      await sleep(RECLAIM_MS * 4);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.some((call) => String(call[0]).includes("reclaim"))).toBe(true);
     });
   });
 });

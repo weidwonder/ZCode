@@ -23,7 +23,12 @@ export interface LocalTaskApiWorkspaceOpenerDeps {
 }
 
 export type EnsureWorkspaceReadyResult =
-  | { kind: "ready"; host: { postMessage: (message: unknown) => void } }
+  | {
+      kind: "ready";
+      host: { postMessage: (message: unknown) => void };
+      /** 本次由 openWorkspace 打开（打开前 Host 未注册）；已注册直接命中时缺省。 */
+      autoOpened?: true;
+    }
   | { kind: "reject"; status: number; body: unknown };
 
 /** 打开→Host 注册的默认总时限。 */
@@ -84,7 +89,7 @@ export function createLocalTaskApiWorkspaceOpener(deps: LocalTaskApiWorkspaceOpe
       await sleep(pollMs);
       const host = deps.resolveHost(workspacePath);
       if (host) {
-        return { kind: "ready", host };
+        return { kind: "ready", host, autoOpened: true };
       }
       if (now() - lastOpenAt >= reopenEveryMs) {
         lastOpenAt = now();

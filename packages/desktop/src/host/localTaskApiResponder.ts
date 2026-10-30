@@ -23,6 +23,7 @@ export type LocalTaskApiTaskService = Pick<
   | "setModel"
   | "onDynamicTaskEvent"
   | "onDynamicTaskTerminalOutcome"
+  | "releaseWorkspacePreparation"
 >;
 
 export type LocalTaskApiEvent =
@@ -114,6 +115,8 @@ export function createLocalTaskApiResponder(deps: {
   log?: (message: string) => void;
   /** 终态后延迟修剪的等待时长；默认 10 分钟。测试注入小值即可验证。 */
   terminalPruneDelayMs?: number;
+  /** 自动打开的 workspace 在无请求且无活跃任务后回收 agent 进程的等待时长；默认 5 分钟。 */
+  autoOpenedReclaimDelayMs?: number;
   now?: () => number; // 测试注入，默认 Date.now
   randomUUID?: () => string; // 测试注入，默认 node:crypto 的 randomUUID
 }): LocalTaskApiResponder {
@@ -121,6 +124,47 @@ export function createLocalTaskApiResponder(deps: {
   const newUUID = deps.randomUUID ?? randomUUID;
   /** taskId → 事件缓冲；只对本 API 创建/查询过的任务缓冲事件。 */
   const buffers = new Map<string, TaskEventBuffer>();
+  /** 曾由本 API 触发 Main 自动打开的 workspace（只增不减：回收后 tab 仍在，后续请求会惰性
+   * 重新拉起 agent，仍需再次回收）。用户手动打开且从未被本 API 自动打开过的不入集合。 */
+  const autoOpenedWorkspaces = new Set<string>();
+  /** 自动打开 workspace → 空闲回收计时器。 */
+  const autoOpenedReclaimTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const reclaimDelayMs = deps.autoOpenedReclaimDelayMs ?? 300_000;
+
+  /** 自动打开的 workspace 没有人负责关：每个新 cwd 都会常驻一个 zcode-cli（及其 MCP 子进程）。
+   * 每次请求重置计时；到点仍有未终态任务（含等权限/输入）就顺延，否则回收该 workspace 的
+   * agent 进程。回收是 best-effort：之后任何请求或 GUI 操作会惰性重新拉起，会话已落盘。 */
+  function scheduleAutoOpenedReclaim(workspacePath: string): void {
+    const previous = autoOpenedReclaimTimers.get(workspacePath);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      autoOpenedReclaimTimers.delete(workspacePath);
+      void reclaimAutoOpenedWorkspace(workspacePath);
+    }, reclaimDelayMs);
+    timer.unref?.();
+    autoOpenedReclaimTimers.set(workspacePath, timer);
+  }
+
+  async function reclaimAutoOpenedWorkspace(workspacePath: string): Promise<void> {
+    const taskService = deps.getServices()?.getOptional(IZCodeTaskService) ?? null;
+    if (!taskService) return;
+    try {
+      const active = await taskService.listActiveTaskIds({ workspacePath });
+      // 检查期间可能有新请求重置了计时器：以最新计时器为准，不抢先回收。
+      if (autoOpenedReclaimTimers.has(workspacePath)) return;
+      if (active.length > 0) {
+        scheduleAutoOpenedReclaim(workspacePath);
+        return;
+      }
+      await taskService.releaseWorkspacePreparation({ workspacePath, provider: "glm" });
+    } catch (error) {
+      deps.log?.(
+        `local task api: reclaim auto-opened workspace failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   function reply(requestId: string, ok: boolean, status: number, body: unknown): void {
     deps.post({ type: "local-task-api-response", requestId, ok, status, body });
@@ -544,6 +588,10 @@ export function createLocalTaskApiResponder(deps: {
 
   return {
     async handleRequest(msg) {
+      if (msg.autoOpened) autoOpenedWorkspaces.add(msg.op.workspacePath);
+      if (autoOpenedWorkspaces.has(msg.op.workspacePath)) {
+        scheduleAutoOpenedReclaim(msg.op.workspacePath);
+      }
       const services = deps.getServices();
       const taskService = services?.getOptional(IZCodeTaskService) ?? null;
       if (!taskService) {
