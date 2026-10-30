@@ -1332,6 +1332,8 @@ export const hostLocalTaskApiRequestMessageSchema = z
     type: z.literal("local-task-api-request"),
     requestId: nonEmptyStringSchema,
     op: localTaskApiRequestOpSchema,
+    /** 本次请求让 Main 自动打开了该 workspace（用户未手动打开）：Host 据此在其空闲后回收 agent 进程。 */
+    autoOpened: z.boolean().optional(),
   })
   .strict();
 export type HostLocalTaskApiRequestMessage = z.infer<
