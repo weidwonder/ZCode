@@ -140,6 +140,7 @@ export function createLocalTaskApiResponder(deps: {
   function scheduleAutoOpenedReclaim(workspacePath: string): void {
     const previous = autoOpenedReclaimTimers.get(workspacePath);
     if (previous) clearTimeout(previous);
+    deps.log?.(`local task api: reclaim scheduled workspace=${workspacePath} delayMs=${reclaimDelayMs}`);
     const timer = setTimeout(() => {
       autoOpenedReclaimTimers.delete(workspacePath);
       void reclaimAutoOpenedWorkspace(workspacePath);
@@ -156,6 +157,9 @@ export function createLocalTaskApiResponder(deps: {
       // 检查期间可能有新请求重置了计时器：以最新计时器为准，不抢先回收。
       if (autoOpenedReclaimTimers.has(workspacePath)) return;
       if (active.length > 0) {
+        deps.log?.(
+          `local task api: reclaim deferred workspace=${workspacePath} activeTasks=${active.length}`,
+        );
         scheduleAutoOpenedReclaim(workspacePath);
         return;
       }
@@ -175,6 +179,7 @@ export function createLocalTaskApiResponder(deps: {
         // 回收成功即解除标记：之后用户手动重开的同一目录不再被误回收；
         // 之后再经本 API 自动打开会重新带标记。
         autoOpenedWorkspaces.delete(workspacePath);
+        deps.log?.(`local task api: reclaim released workspace=${workspacePath}`);
       } finally {
         reclaimingWorkspaces.delete(workspacePath);
       }
