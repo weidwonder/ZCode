@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLocalTaskApiRequestMessage } from "@zcode/shared";
+import { workspaceLogId as hostWorkspaceLogId } from "../src/host/localTaskApiResponder.js";
 import { createLocalTaskApiDispatcher } from "../src/main/localTaskApi.js";
-import { collectViewedTaskIds } from "../src/main/localTaskApiReclaim.js";
+import { collectViewedTaskIds, workspaceLogId } from "../src/main/localTaskApiReclaim.js";
 
 const WS = "/ws/auto";
 const IDLE_MS = 1_000;
@@ -242,6 +243,28 @@ describe("本机任务 API 空闲回收（Main 侧标记与计时）", () => {
     expect(h.reclaims()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(h.reclaims()).toHaveLength(2);
+  });
+
+  it("标记清除日志只用 ws 短标识，不含 workspace 路径；普通请求不打日志", async () => {
+    const h = createHarness();
+    await h.dispatcher.dispatch(WS, LIST_OP);
+    await h.dispatcher.dispatch(WS, LIST_OP);
+    expect(h.warn).not.toHaveBeenCalled();
+    h.hosts.delete(WS);
+    h.dispatcher.syncOpenWorkspaces();
+    const lines = h.warn.mock.calls.map((call) => String(call[0]));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("reclaim mark cleared");
+    expect(lines[0]).not.toContain(WS);
+    expect(lines[0]).toMatch(/ws=[0-9a-f]{8}\b/);
+  });
+
+  it("Main 与 Host 的回收日志 workspace 标识同一算法：同一路径输出一致，8 位十六进制", () => {
+    for (const path of [WS, "/Users/dev/项目 a", "C:\\work\\repo"]) {
+      expect(workspaceLogId(path)).toBe(hostWorkspaceLogId(path));
+      expect(workspaceLogId(path)).toMatch(/^[0-9a-f]{8}$/);
+    }
+    expect(workspaceLogId("/a")).not.toBe(workspaceLogId("/b"));
   });
 });
 

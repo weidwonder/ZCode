@@ -2,8 +2,16 @@
  * 到点判定。所有请求、自动打开的判定、标签全集与窗口状态都在 Main，所以标记与计时器放在这里；
  * Host 只执行 reclaim op（判定查看中与未结束任务、释放 agent 进程与事件缓冲，回 released/busy）。
  * 本文件不 import electron，依赖全部注入以便单测。 */
+import { createHash } from "node:crypto";
+
 /** 自动打开的 workspace 距最近一次本 API 请求多久后判定回收。 */
 export const LOCAL_TASK_API_RECLAIM_IDLE_MS = 300_000;
+
+/** 日志里的 workspace 标识：路径 sha256 前 8 位，与 Host 侧 localTaskApiResponder.ts 的同名函数
+ * 同一算法、可对账（两侧分属不同 tsconfig rootDir，各留一份，localTaskApiReclaim.test.ts 钉住一致）。 */
+export function workspaceLogId(workspacePath: string): string {
+  return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
+}
 
 export interface LocalTaskApiReclaimerDeps<H> {
   /** 当前拥有该 workspace 的 Host；与置标记时的 Host 不同（含 null）即视为标签已关。 */
@@ -17,6 +25,7 @@ export interface LocalTaskApiReclaimerDeps<H> {
   /** 到点时可见且未最小化窗口的激活任务（collectViewedTaskIds）。 */
   viewedTaskIds: () => string[];
   idleMs?: number;
+  logger?: { warn: (...args: unknown[]) => void };
 }
 
 interface ReclaimMark<H> {
@@ -50,6 +59,7 @@ export function createLocalTaskApiReclaimer<H>(deps: LocalTaskApiReclaimerDeps<H
   function clearMark(workspacePath: string, mark: ReclaimMark<H>): void {
     if (mark.timer) clearTimeout(mark.timer);
     marks.delete(workspacePath);
+    deps.logger?.warn(`[local-task-api] reclaim mark cleared ws=${workspaceLogId(workspacePath)}`);
   }
 
   async function fire(workspacePath: string, mark: ReclaimMark<H>): Promise<void> {

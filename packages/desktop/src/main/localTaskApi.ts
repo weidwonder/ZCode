@@ -136,6 +136,7 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
           postToHost(host, randomUUID(), { kind: "reclaim", workspacePath, viewedTaskIds }),
         viewedTaskIds: deps.reclaim.viewedTaskIds,
         ...(deps.reclaim.idleMs !== undefined ? { idleMs: deps.reclaim.idleMs } : {}),
+        ...(deps.logger ? { logger: deps.logger } : {}),
       })
     : null;
 

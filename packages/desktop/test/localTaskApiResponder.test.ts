@@ -1926,5 +1926,31 @@ describe("localTaskApiResponder", () => {
       expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
       expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
     });
+
+    it("回收日志不含 workspace 路径（ws=8 位十六进制）；普通请求不打日志", async () => {
+      let active = ["task-busy"];
+      const { responder, log } = createHarness({
+        listActiveTaskIds: vi.fn(async () => active),
+        releaseWorkspacePreparation: vi.fn(async () => {
+          throw new Error(`cannot release ${WORKSPACE}`);
+        }),
+      });
+      await responder.handleRequest(request("r1", listOp));
+      await responder.handleRequest(request("r2", listOp));
+      expect(log).not.toHaveBeenCalled();
+
+      await responder.handleRequest(reclaimRequest("rc1")); // deferred
+      active = [];
+      await responder.handleRequest(reclaimRequest("rc2")); // failed
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines.some((line) => line.includes("reclaim deferred"))).toBe(true);
+      expect(lines.some((line) => line.includes("reclaim auto-opened workspace failed"))).toBe(
+        true,
+      );
+      for (const line of lines) {
+        expect(line).not.toContain(WORKSPACE);
+        expect(line).toMatch(/ws=[0-9a-f]{8}\b/);
+      }
+    });
   });
 });

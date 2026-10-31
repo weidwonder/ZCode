@@ -54,8 +54,10 @@ const MAX_EVENTS_PER_TASK = 500;
  * 从时间纪元起编。 */
 const MAX_RELEASED_SEQ_MARKS = 10_000;
 
-/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。 */
-function workspaceLogId(workspacePath: string): string {
+/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。
+ * Main 侧 localTaskApiReclaim.ts 同名函数是同一算法（Host 的 rootDir 只含 src/host，不能共用一个文件；
+ * localTaskApiReclaim.test.ts 钉住两侧输出一致）。 */
+export function workspaceLogId(workspacePath: string): string {
   return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
 }
 
@@ -185,14 +187,17 @@ export function createLocalTaskApiResponder(deps: {
     const activity = activityOf(workspacePath);
     activity.reclaimChecks += 1;
     const arrivalsAtStart = activity.arrivals;
-    const busy = (reason: string) => ({ outcome: "busy" as const, reason });
+    const busy = (reason: string, detail = "") => {
+      deps.log?.(`local task api: reclaim deferred ws=${ws} reason=${reason}${detail}`);
+      return { outcome: "busy" as const, reason };
+    };
     try {
       for (const taskId of op.viewedTaskIds) {
         const meta = await taskService.getTaskMeta({ taskId, workspacePath }).catch(() => null);
         if (meta) return busy("viewing");
       }
       const unfinished = await countUnfinishedTasks(taskService, workspacePath);
-      if (unfinished > 0) return busy("unfinished");
+      if (unfinished > 0) return busy("unfinished", ` unfinishedTasks=${unfinished}`);
       if (activity.inFlight > 0 || activity.arrivals !== arrivalsAtStart) return busy("activity");
       // 判定通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
       // 不会撞上正在销毁的 runtime。闸覆盖「release + 释放缓冲」整段：等闸的请求重建的缓冲
@@ -209,6 +214,7 @@ export function createLocalTaskApiResponder(deps: {
       );
       try {
         await releasing;
+        deps.log?.(`local task api: reclaim released ws=${ws}`);
         return { outcome: "released" };
       } finally {
         reclaimingWorkspaces.delete(workspacePath);
