@@ -68,10 +68,7 @@ import { createHostLogRelay } from "./hostLogRelay.js";
 import { ingestCliResourceSample } from "./processResourceCliSource.js";
 import { ingestHostSelfResourceSample } from "./processResourceSelfHeapSource.js";
 import { resolveHostResourceUsageResult } from "./resourceManagerHostSampling.js";
-import {
-  resolveLocalTaskApiResponse,
-  settleLocalTaskApiRequestsForHost,
-} from "./localTaskApi.js";
+import { resolveLocalTaskApiResponse, settleLocalTaskApiRequestsForHost } from "./localTaskApi.js";
 import {
   registerHostAgentProcess,
   registerHostProcess,

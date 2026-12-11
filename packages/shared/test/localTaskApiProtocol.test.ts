@@ -30,8 +30,12 @@ describe("本机任务 API 的 Host 消息 schema", () => {
       body: { taskId: "task_1" },
     };
     expect(hostResponseMessageSchema.parse(message)).toEqual(message);
-    expect(() => hostLocalTaskApiResponseMessageSchema.parse({ ...message, status: 199 })).toThrow();
-    expect(() => hostLocalTaskApiResponseMessageSchema.parse({ ...message, status: 600 })).toThrow();
+    expect(() =>
+      hostLocalTaskApiResponseMessageSchema.parse({ ...message, status: 199 }),
+    ).toThrow();
+    expect(() =>
+      hostLocalTaskApiResponseMessageSchema.parse({ ...message, status: 600 }),
+    ).toThrow();
   });
 
   it("请求与 op 都是 strict：多余字段整条拒绝", () => {
@@ -73,7 +77,12 @@ describe("本机任务 API 的 Host 消息 schema", () => {
       ).not.toThrow();
     }
     expect(() =>
-      localTaskApiRequestOpSchema.parse({ kind: "create", workspacePath, prompt: "p", mode: "bogus" }),
+      localTaskApiRequestOpSchema.parse({
+        kind: "create",
+        workspacePath,
+        prompt: "p",
+        mode: "bogus",
+      }),
     ).toThrow();
   });
 
@@ -89,7 +98,9 @@ describe("本机任务 API 的 Host 消息 schema", () => {
     const base = { kind: "events", workspacePath, taskId: "task_1" };
     expect(() => localTaskApiRequestOpSchema.parse({ ...base, after: -1, waitMs: 0 })).toThrow();
     expect(() => localTaskApiRequestOpSchema.parse({ ...base, after: 1.5, waitMs: 0 })).toThrow();
-    expect(() => localTaskApiRequestOpSchema.parse({ ...base, after: 0, waitMs: 30_001 })).toThrow();
+    expect(() =>
+      localTaskApiRequestOpSchema.parse({ ...base, after: 0, waitMs: 30_001 }),
+    ).toThrow();
   });
 
   it("workspacePath 不得为空串", () => {
@@ -103,9 +114,9 @@ describe("本机任务 API 的 Host 消息 schema", () => {
       op: { kind: "list", workspacePath: "/ws" },
     };
     expect(hostLocalTaskApiRequestMessageSchema.safeParse(base).success).toBe(true);
-    expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: true }).success).toBe(
-      true,
-    );
+    expect(
+      hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: true }).success,
+    ).toBe(true);
     expect(
       hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: "yes" }).success,
     ).toBe(false);

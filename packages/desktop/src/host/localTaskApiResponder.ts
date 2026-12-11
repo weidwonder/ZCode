@@ -96,8 +96,7 @@ async function resolveModelSelectionForOp(
     const providerId = view.effectiveSelection?.providerId ?? selection.providerId;
     const spec = view.providers
       .find((p) => p.providerId === providerId)
-      ?.models.find((m) => m.modelId === selection.modelId)
-      ?.config.optionSpecs?.reasoningLevel; // 类型上必有、运行时可能缺：可选链是防御
+      ?.models.find((m) => m.modelId === selection.modelId)?.config.optionSpecs?.reasoningLevel; // 类型上必有、运行时可能缺：可选链是防御
     const defaultLevel = spec?.values?.at(-1);
     if (defaultLevel === undefined) return { ok: true, selection };
     return {
@@ -140,7 +139,9 @@ export function createLocalTaskApiResponder(deps: {
   function scheduleAutoOpenedReclaim(workspacePath: string): void {
     const previous = autoOpenedReclaimTimers.get(workspacePath);
     if (previous) clearTimeout(previous);
-    deps.log?.(`local task api: reclaim scheduled workspace=${workspacePath} delayMs=${reclaimDelayMs}`);
+    deps.log?.(
+      `local task api: reclaim scheduled workspace=${workspacePath} delayMs=${reclaimDelayMs}`,
+    );
     const timer = setTimeout(() => {
       autoOpenedReclaimTimers.delete(workspacePath);
       void reclaimAutoOpenedWorkspace(workspacePath);
@@ -282,7 +283,10 @@ export function createLocalTaskApiResponder(deps: {
             // CLI 已把 guide 请求排入引导：事件 inputId=envelope.commandId=202 应答的 commandId，
             // 与应答可对账；pendingInputId 是 "queue_<commandId>"（admission 加前缀），不相等。
             // 旧 CLI 形状无 inputId 时回落 pendingInputId 兜底。
-            appendEvent(taskId, { type: "input.steered", commandId: event.inputId ?? event.pendingInputId });
+            appendEvent(taskId, {
+              type: "input.steered",
+              commandId: event.inputId ?? event.pendingInputId,
+            });
           } else if (event.type === "turn_steer_status") {
             if (event.status === "drained") {
               appendEvent(taskId, { type: "steer.injected" });
@@ -339,7 +343,9 @@ export function createLocalTaskApiResponder(deps: {
     // ZCodeTaskSnapshot["runtime"] 类型自带 pendingPermissions / pendingElicitations，直接访问。
     if (snapshot.runtime?.pendingPermissions?.length) return "waiting_permission";
     if (snapshot.runtime?.pendingElicitations?.length) return "waiting_input";
-    if ((await taskService.listActiveTaskIds({ workspacePath: op.workspacePath })).includes(op.taskId)) {
+    if (
+      (await taskService.listActiveTaskIds({ workspacePath: op.workspacePath })).includes(op.taskId)
+    ) {
       return "running";
     }
     if (snapshot.meta.status === "error") return "error";
@@ -417,14 +423,21 @@ export function createLocalTaskApiResponder(deps: {
         }
       }
       // warning 按严重度只取一：首条 prompt 失败重于改名失败。
-      const warning = firstPromptFailed ? "first_prompt_failed" : renameFailed ? "rename_failed" : undefined;
+      const warning = firstPromptFailed
+        ? "first_prompt_failed"
+        : renameFailed
+          ? "rename_failed"
+          : undefined;
       return { status: 201, body: { taskId: created.taskId, ...(warning ? { warning } : {}) } };
     }
 
     if (op.kind === "send") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // 空闲任务收到 steer：CLI 空闲分支不看 delivery、直接普通起轮且不发 steer 事件——按
       // 实际去向应答 sent（拍板 r6-52 #2②），普通发送不发 guide；运行中才交 CLI guide 裁决。
@@ -478,7 +491,10 @@ export function createLocalTaskApiResponder(deps: {
     if (op.kind === "stop") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       await taskService.stopGeneration({ taskId: op.taskId, workspacePath: op.workspacePath });
       return { status: 202, body: { ok: true } };
@@ -510,7 +526,10 @@ export function createLocalTaskApiResponder(deps: {
     if (op.kind === "events") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态释放后的
       // 懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：
@@ -585,20 +604,29 @@ export function createLocalTaskApiResponder(deps: {
 
     if (op.kind === "setModel") {
       // 归属校验：与 send/stop/events 同一模式（重锚定语义）。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // 模型选择预检与补齐（GUI 同源默认档位）：归属校验在前，可判定的参数错误按 400 拒绝。
       const resolved = await resolveModelSelectionForOp(modelSelectionService, op.modelSelection);
       if (!resolved.ok) return { status: resolved.status, body: resolved.body };
       // 运行中允许换模型——与 GUI 一致（GUI 仅 Highspeed 卡激活时锁定，SessionPane.tsx 的
       // handleSelectModel；Highspeed 是 UI 运行态，Host 侧不可见，agent 侧拒绝时经外层 503 表现）。
-      await taskService.setModel({ taskId: op.taskId, traceId: newUUID(), modelSelection: resolved.selection });
+      await taskService.setModel({
+        taskId: op.taskId,
+        traceId: newUUID(),
+        modelSelection: resolved.selection,
+      });
       return { status: 200, body: { ok: true } };
     }
 
     // op.kind === "list"
     const tasks = await taskService.listTasks({ workspacePath: op.workspacePath });
-    const activeIds = new Set(await taskService.listActiveTaskIds({ workspacePath: op.workspacePath }));
+    const activeIds = new Set(
+      await taskService.listActiveTaskIds({ workspacePath: op.workspacePath }),
+    );
     return {
       status: 200,
       body: {

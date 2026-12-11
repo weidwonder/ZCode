@@ -1250,9 +1250,9 @@ export const localTaskApiTaskModes = [
 /** create op 的 mode 枚举：与 ZCodeTaskMode 全集一致（下方类型互检钉住）。 */
 const localTaskApiTaskModeSchema = z.enum(localTaskApiTaskModes);
 /** 与 ZCodeTaskMode 全集双向互检：上游加/删值时这里编译失败，提示同步枚举。 */
-type _TaskModeEnumMatchesZCodeTaskMode = [
-  z.infer<typeof localTaskApiTaskModeSchema>,
-] extends [ZCodeTaskMode]
+type _TaskModeEnumMatchesZCodeTaskMode = [z.infer<typeof localTaskApiTaskModeSchema>] extends [
+  ZCodeTaskMode,
+]
   ? [ZCodeTaskMode] extends [z.infer<typeof localTaskApiTaskModeSchema>]
     ? true
     : never
@@ -1336,9 +1336,7 @@ export const hostLocalTaskApiRequestMessageSchema = z
     autoOpened: z.boolean().optional(),
   })
   .strict();
-export type HostLocalTaskApiRequestMessage = z.infer<
-  typeof hostLocalTaskApiRequestMessageSchema
->;
+export type HostLocalTaskApiRequestMessage = z.infer<typeof hostLocalTaskApiRequestMessageSchema>;
 
 export const hostLocalTaskApiResponseMessageSchema = z
   .object({
@@ -1349,9 +1347,7 @@ export const hostLocalTaskApiResponseMessageSchema = z
     body: z.unknown(),
   })
   .strict();
-export type HostLocalTaskApiResponseMessage = z.infer<
-  typeof hostLocalTaskApiResponseMessageSchema
->;
+export type HostLocalTaskApiResponseMessage = z.infer<typeof hostLocalTaskApiResponseMessageSchema>;
 
 export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostPrepareProjectWorkspaceMessageSchema,

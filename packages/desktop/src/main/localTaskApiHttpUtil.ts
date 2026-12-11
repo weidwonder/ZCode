@@ -74,7 +74,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** clientRequestId 可选：存在时须 1..200 字符；未提供回 null、非法回 "invalid"（create 与 setModel 共用）。 */
-export function validateClientRequestId(parsed: Record<string, unknown>): string | null | "invalid" {
+export function validateClientRequestId(
+  parsed: Record<string, unknown>,
+): string | null | "invalid" {
   const clientRequestId = parsed["clientRequestId"];
   if (clientRequestId === undefined) return null;
   if (
