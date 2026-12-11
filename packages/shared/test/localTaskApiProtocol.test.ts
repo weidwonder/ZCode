@@ -107,7 +107,24 @@ describe("本机任务 API 的 Host 消息 schema", () => {
     expect(() => localTaskApiRequestOpSchema.parse({ kind: "list", workspacePath: "" })).toThrow();
   });
 
-  it("autoOpened 可省略，布尔值通过，非布尔拒绝，未知字段仍被 strict 拒绝", () => {
+  it("reclaim op（Main 内部，不对 HTTP 暴露）：viewedTaskIds 必填、可为空数组、元素非空，未知字段 strict 拒绝", () => {
+    const base = { kind: "reclaim", workspacePath };
+    expect(localTaskApiRequestOpSchema.safeParse({ ...base, viewedTaskIds: [] }).success).toBe(
+      true,
+    );
+    expect(
+      localTaskApiRequestOpSchema.safeParse({ ...base, viewedTaskIds: ["task_1"] }).success,
+    ).toBe(true);
+    expect(localTaskApiRequestOpSchema.safeParse(base).success).toBe(false);
+    expect(localTaskApiRequestOpSchema.safeParse({ ...base, viewedTaskIds: [""] }).success).toBe(
+      false,
+    );
+    expect(
+      localTaskApiRequestOpSchema.safeParse({ ...base, viewedTaskIds: [], extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it("请求消息只有 type/requestId/op：autoOpened 等额外字段被 strict 拒绝", () => {
     const base = {
       type: "local-task-api-request",
       requestId: "r1",
@@ -116,9 +133,6 @@ describe("本机任务 API 的 Host 消息 schema", () => {
     expect(hostLocalTaskApiRequestMessageSchema.safeParse(base).success).toBe(true);
     expect(
       hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: true }).success,
-    ).toBe(true);
-    expect(
-      hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: "yes" }).success,
     ).toBe(false);
     expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, extra: 1 }).success).toBe(
       false,

@@ -1,6 +1,6 @@
 /* 本机任务 API 的 Host 侧应答器：Main 按 workspace 路由转发过来的请求在这里
- * 调用本 Host 的 IZCodeTaskService。九个 op 的业务语义、事件 ring buffer 与
- * 长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
+ * 调用本 Host 的 IZCodeTaskService。各 op（含 Main 内部的空闲回收 reclaim）的
+ * 业务语义、事件 ring buffer 与长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
 import { createHash, randomUUID } from "node:crypto";
 import { IModelSelectionService, IZCodeTaskService, type ServiceCollection } from "@zcode/services";
 import { ZCODE_AGENT_PROVIDER } from "@zcode/shared";
@@ -122,8 +122,6 @@ export function createLocalTaskApiResponder(deps: {
   log?: (message: string) => void;
   /** 终态后延迟修剪的等待时长；默认 10 分钟。测试注入小值即可验证。 */
   terminalPruneDelayMs?: number;
-  /** 自动打开的 workspace 在无请求且无活跃任务后回收 agent 进程的等待时长；默认 5 分钟。 */
-  autoOpenedReclaimDelayMs?: number;
   now?: () => number; // 测试注入，默认 Date.now
   randomUUID?: () => string; // 测试注入，默认 node:crypto 的 randomUUID
 }): LocalTaskApiResponder {
@@ -131,43 +129,45 @@ export function createLocalTaskApiResponder(deps: {
   const newUUID = deps.randomUUID ?? randomUUID;
   /** taskId → 事件缓冲；只对本 API 创建/查询过的任务缓冲事件。 */
   const buffers = new Map<string, TaskEventBuffer>();
-  /** 曾由本 API 触发 Main 自动打开的 workspace；回收成功后移出，使用户之后手动重开的
-   * 同一目录不被误回收。用户手动打开且未被本 API 自动打开过的不入集合。 */
-  const autoOpenedWorkspaces = new Set<string>();
   /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
   const reclaimingWorkspaces = new Map<string, Promise<void>>();
-  /** 自动打开 workspace → 空闲回收计时器。 */
-  const autoOpenedReclaimTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const reclaimDelayMs = deps.autoOpenedReclaimDelayMs ?? 300_000;
+  /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收）。 */
+  const requestActivity = new Map<string, { inFlight: number; arrivals: number }>();
 
-  /** 自动打开的 workspace 没有人负责关：每个新 cwd 都会常驻一个 zcode-cli（及其 MCP 子进程）。
-   * 每次请求重置计时；到点仍有未终态任务（含等权限/输入）就顺延，否则回收该 workspace 的
-   * agent 进程。回收是 best-effort：之后任何请求或 GUI 操作会惰性重新拉起，会话已落盘。 */
-  function scheduleAutoOpenedReclaim(workspacePath: string): void {
-    const previous = autoOpenedReclaimTimers.get(workspacePath);
-    if (previous) clearTimeout(previous);
-    const timer = setTimeout(() => {
-      autoOpenedReclaimTimers.delete(workspacePath);
-      void reclaimAutoOpenedWorkspace(workspacePath);
-    }, reclaimDelayMs);
-    timer.unref?.();
-    autoOpenedReclaimTimers.set(workspacePath, timer);
+  function activityOf(workspacePath: string): { inFlight: number; arrivals: number } {
+    let activity = requestActivity.get(workspacePath);
+    if (!activity) {
+      activity = { inFlight: 0, arrivals: 0 };
+      requestActivity.set(workspacePath, activity);
+    }
+    return activity;
   }
 
-  async function reclaimAutoOpenedWorkspace(workspacePath: string): Promise<void> {
-    const taskService = deps.getServices()?.getOptional(IZCodeTaskService) ?? null;
-    if (!taskService) return;
+  /** reclaim op（Main 内部，FR-021）：自动打开的 workspace 空闲到点后由 Main 发来。查看中任务、
+   * 未结束任务（含等权限/输入）、判定期间的请求活动任一命中即回 busy（Main 顺延再判）；都没有则
+   * 停掉该 workspace 的 agent 进程并释放本 API 的事件缓冲，回 released。回收是 best-effort：
+   * 之后任何请求或 GUI 操作会惰性重新拉起，会话已落盘。 */
+  async function reclaimWorkspace(
+    taskService: LocalTaskApiTaskService,
+    op: Extract<HostLocalTaskApiRequestMessage["op"], { kind: "reclaim" }>,
+  ): Promise<{ outcome: "released" } | { outcome: "busy"; reason: string }> {
+    const { workspacePath } = op;
     const ws = workspaceLogId(workspacePath);
+    const activity = activityOf(workspacePath);
+    const arrivalsAtStart = activity.arrivals;
+    const busy = (reason: string, detail = "") => {
+      deps.log?.(`local task api: reclaim deferred ws=${ws} reason=${reason}${detail}`);
+      return { outcome: "busy" as const, reason };
+    };
     try {
-      const unfinished = await countUnfinishedTasks(taskService, workspacePath);
-      // 检查期间可能有新请求重置了计时器：以最新计时器为准，不抢先回收。
-      if (autoOpenedReclaimTimers.has(workspacePath)) return;
-      if (unfinished > 0) {
-        deps.log?.(`local task api: reclaim deferred ws=${ws} unfinishedTasks=${unfinished}`);
-        scheduleAutoOpenedReclaim(workspacePath);
-        return;
+      for (const taskId of op.viewedTaskIds) {
+        const meta = await taskService.getTaskMeta({ taskId, workspacePath }).catch(() => null);
+        if (meta) return busy("viewing");
       }
-      // 检查通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
+      const unfinished = await countUnfinishedTasks(taskService, workspacePath);
+      if (unfinished > 0) return busy("unfinished", ` unfinishedTasks=${unfinished}`);
+      if (activity.inFlight > 0 || activity.arrivals !== arrivalsAtStart) return busy("activity");
+      // 判定通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
       // 不会撞上正在销毁的 runtime。
       const releasing = taskService.releaseWorkspacePreparation({
         workspacePath,
@@ -180,11 +180,9 @@ export function createLocalTaskApiResponder(deps: {
       reclaimingWorkspaces.set(workspacePath, settled);
       try {
         await releasing;
-        // 回收成功即解除标记：之后用户手动重开的同一目录不再被误回收；
-        // 之后再经本 API 自动打开会重新带标记。
-        autoOpenedWorkspaces.delete(workspacePath);
         releaseWorkspaceBuffers(workspacePath);
         deps.log?.(`local task api: reclaim released ws=${ws}`);
+        return { outcome: "released" };
       } finally {
         reclaimingWorkspaces.delete(workspacePath);
       }
@@ -194,6 +192,7 @@ export function createLocalTaskApiResponder(deps: {
         .split(workspacePath)
         .join(`<ws:${ws}>`);
       deps.log?.(`local task api: reclaim auto-opened workspace failed ws=${ws}: ${message}`);
+      return { outcome: "busy", reason: "failed" };
     }
   }
 
@@ -401,7 +400,7 @@ export function createLocalTaskApiResponder(deps: {
   async function dispatch(
     taskService: LocalTaskApiTaskService,
     modelSelectionService: Pick<IModelSelectionService, "getView"> | null,
-    op: HostLocalTaskApiRequestMessage["op"],
+    op: Exclude<HostLocalTaskApiRequestMessage["op"], { kind: "reclaim" }>,
   ): Promise<{ status: number; body: unknown }> {
     if (op.kind === "create") {
       // 模型选择预检与补齐（GUI 同源默认档位）：可判定的参数错误按 400 拒绝，不落 503。
@@ -691,29 +690,43 @@ export function createLocalTaskApiResponder(deps: {
 
   return {
     async handleRequest(msg) {
-      await reclaimingWorkspaces.get(msg.op.workspacePath);
-      if (msg.autoOpened) autoOpenedWorkspaces.add(msg.op.workspacePath);
-      if (autoOpenedWorkspaces.has(msg.op.workspacePath)) {
-        scheduleAutoOpenedReclaim(msg.op.workspacePath);
-      }
-      const services = deps.getServices();
-      const taskService = services?.getOptional(IZCodeTaskService) ?? null;
-      if (!taskService) {
-        reply(msg.requestId, true, 503, { error: "unavailable_host" });
+      const op = msg.op;
+      if (op.kind === "reclaim") {
+        const taskService = deps.getServices()?.getOptional(IZCodeTaskService) ?? null;
+        if (!taskService) {
+          reply(msg.requestId, true, 503, { error: "unavailable_host" });
+          return;
+        }
+        reply(msg.requestId, true, 200, await reclaimWorkspace(taskService, op));
         return;
       }
-      const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+      // 到达即计入活动（同步、先于等回收闸）：判定中的 reclaim 据此放弃本轮。
+      const activity = activityOf(op.workspacePath);
+      activity.arrivals += 1;
+      activity.inFlight += 1;
       try {
-        const { status, body } = await dispatch(taskService, modelSelectionService, msg.op);
-        reply(msg.requestId, true, status, body);
-      } catch (error) {
-        // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
-        deps.log?.(
-          `local task api op failed (${msg.op.kind} ${msg.requestId}): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        await reclaimingWorkspaces.get(op.workspacePath);
+        const services = deps.getServices();
+        const taskService = services?.getOptional(IZCodeTaskService) ?? null;
+        if (!taskService) {
+          reply(msg.requestId, true, 503, { error: "unavailable_host" });
+          return;
+        }
+        const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+        try {
+          const { status, body } = await dispatch(taskService, modelSelectionService, op);
+          reply(msg.requestId, true, status, body);
+        } catch (error) {
+          // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
+          deps.log?.(
+            `local task api op failed (${op.kind} ${msg.requestId}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        }
+      } finally {
+        activity.inFlight -= 1;
       }
     },
   };

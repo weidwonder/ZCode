@@ -14,11 +14,12 @@
 
 ### 修复
 
-- 本机任务 API 自动打开的 workspace 空闲回收：本 API 自动打开的工作区在 5 分钟无请求且没有未结束任务（运行中、等权限或输入）后，由所属 Host 经 `releaseWorkspacePreparation` 停掉该工作区的 agent 进程（`zcode-cli` 及其 MCP 子进程），并释放本 API 对该工作区任务的事件缓冲与流订阅（之后查询懒重建，旧水位回 `{resync:true}`）；回收进行中到达的请求排在回收之后再进入服务层；回收成功即解除自动打开标记（用户之后手动重开的同一目录不再被回收）；顺延、释放、失败三处打日志，日志以路径 sha256 前 8 位标识工作区、不含路径。用户手动打开的工作区不受影响。
+- 本机任务 API 自动打开的 workspace 空闲回收：本 API 自动打开的工作区在 5 分钟无请求、没有未结束任务（运行中、等权限或输入）、且用户没在看它（任一可见且未最小化窗口的激活任务属于该工作区即算在看；停在新建任务空白页的标签认不出）时，停掉该工作区的 agent 进程（`zcode-cli` 及其 MCP 子进程），并释放本 API 对该工作区任务的事件缓冲与流订阅（之后查询懒重建，旧水位回 `{resync:true}`，回收前未读走的事件不保留）；条件不满足顺延 5 分钟再判；标签开着期间每段空闲（从下一次请求起算）都可再回收，标签或窗口关闭后不再跟踪（用户之后手动重开的同一目录不回收，本 API 再次自动打开才重新跟踪）；回收进行中到达的请求排在回收之后再进入服务层；日志以路径 sha256 前 8 位标识工作区、不含路径。用户手动打开的工作区不受影响。
 
 - 本机任务 API 第五轮修复：`input.steered` 事件的 `commandId` 取 CLI 事件的 `inputId`（= 202 应答的 commandId，关联键可对账；旧取 `pendingInputId` 带 `queue_` 前缀对不上）；空闲任务收到 steer 按实际去向应答 `delivery:"sent"`；`POST /:id/messages` 增加可选 `clientRequestId` 幂等键（每任务命名空间、10 分钟去重、in-flight 共享应答、命中回首次应答）。
 ### 内部
 
+- 本机任务 API 空闲回收的标记与计时在 Main（`packages/desktop/src/main/localTaskApiReclaim.ts`），Host 只执行 Main 内部 op `reclaim`（应答 released/busy）；main→host 请求消息只有 type/requestId/op，不带自动打开标注；Main 复用已有的 `SyncActiveTaskSession` 上报推断在看的任务，不新增 renderer→Main 通道。
 - 新增 main↔host 消息对 `LocalTaskApiRequest` / `LocalTaskApiResponse`（requestId 关联），Main 按 workspace 经 taskRealtimeBus hosts 注册表路由到拥有该工作区的窗口 Host；事件 ring buffer（每任务 500 条）在 Host 侧，Main 不承载任务业务状态；Host 退出时 Main 立即结清其在飞请求。
 - create 支持可选 `clientRequestId` 幂等键（Main 侧 10 分钟去重窗口，in-flight 并发同 id 共享同一应答）与 `mode` 枚举白名单（对齐 ZCodeTaskMode 全集，非法 400，枚举单一来源 @zcode/shared；yolo 即 GUI「完全访问」档）；title 改名移到首条 prompt 之后（defer 持久化下此前 renameSession 报 Session not found after write——真机实测根因）；首条 prompt / 改名失败仍返回 201 带 `warning`（任务可接续、title 丢失可辨）；事件缓冲终态 10 分钟整体释放（懒重建，旧 after 回 `{resync:true}`）；长轮询唤醒只发 `after` 之后的新事件；开关文件 group/other 可读时打 warn 提醒 chmod 600。
 - `IZCodeTaskService.sendPrompt` 新增可选 `requestedDelivery`（"startNow"|"queue"|"guide"），透传 v4 sendText 的同名字段——无界面路径获得与 GUI 完全一致的运行中引导（steer）原语；本机任务 API 的 steer/queue 改走该参数，废弃 enqueue+promote 近似（真机证实只是插队首）。带 attachments 时该参数不生效（legacy 发送路径，接口注释已写明）。

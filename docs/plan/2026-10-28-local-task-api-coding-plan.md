@@ -107,20 +107,20 @@ authority_refs:
 
 **验证:** `pnpm typecheck`；`pnpm lint`；`pnpm test:engineering packages/desktop/test/localTaskApi.test.ts packages/desktop/test/localTaskApiResponder.test.ts packages/desktop/test/localTaskApiWorkspaceOpener.test.ts packages/shared/test/localTaskApiProtocol.test.ts`。
 
-### Task 8（FR-021 回收范围，第二阶段，过稿后实施）
+### Task 8（FR-021 回收范围，第二阶段）
 
-**满足:** FR-021、AC-013 ｜ **依赖:** spec 过稿（拍板人 weidwonder）、Task 7
+**满足:** FR-021、AC-013 ｜ **依赖:** spec 过稿（weidwonder 2026-12-11 通过，选简化推断、接受 resync 边界）、Task 7
 
 **Files:**
-- Modify: `packages/desktop/src/main/localTaskApi.ts`（或拆出 `localTaskApiReclaim.ts` 守 800 行）：Main 持有自动打开标记与 5 分钟计时器、到点判定（标签已关 / 正在查看 / 发 `reclaim` op）、标签关闭重算入口。
-- Modify: `packages/desktop/src/main/index.ts`：注入 resolveHost、「是否正在查看」判定（窗口可见未最小化 + 激活标签），在 `syncTaskRealtimeWorkspaceKeys` 回调与窗口 closed 处调用标签关闭重算。
-- Modify: `packages/shared/src/channels.ts`、`packages/shared/src/platform.ts`、`packages/desktop/src/preload/index.ts`、`packages/desktop/src/renderer/src/desktopPlatform.ts`、`packages/web/src/platform/index.ts`、`packages/client/src/globals.d.ts`、`packages/ui/src/root/useRootPlatformEffects.ts`：新增 `SyncActiveWorkspaceTab`（renderer→Main，激活标签的本地 workspacePath 或 null）。
-- Modify: `packages/shared/src/validation.ts`：op 联合加 Main 内部 `reclaim`；删除请求消息的 `autoOpened` 字段。
-- Modify: `packages/desktop/src/host/localTaskApiResponder.ts`：删除 Host 侧标记与计时器，实现 `reclaim` op（回收闸、未结束判定、释放、缓冲释放，回 released/busy）。
-- Modify: `architecture-policy.yaml`（若拆新文件）、`docs/local-task-api.md`、卡片、CHANGELOG。
-- Tests: `packages/desktop/test/localTaskApi.test.ts`（Main 计时、查看态、标签关闭、reclaim op 派发与顺延）、`localTaskApiResponder.test.ts`（reclaim op 各分支）、`packages/shared/test/localTaskApiProtocol.test.ts`（reclaim op schema、autoOpened 字段已删）。
+- Create: `packages/desktop/src/main/localTaskApiReclaim.ts`：Main 持有自动打开标记（记下标记时的 Host）与 5 分钟计时器；到点判定（Host 已不在或已换 → 清标记；否则发 `reclaim` op，busy 或派发失败顺延、released 停）；标签关闭复查入口；`collectViewedTaskIds`（可见且未最小化窗口的激活任务）。
+- Modify: `packages/desktop/src/main/localTaskApi.ts`：dispatcher 创建 reclaimer，自动打开时置标记、派发与应答时重置计时，reclaim op 走同一 postToHost；请求消息不再带 autoOpened；导出 `syncLocalTaskApiOpenWorkspaces`；createLocalTaskApi 注入 `viewedTaskIds`。
+- Modify: `packages/desktop/src/main/index.ts`：`syncActiveTaskSession` 回调顺带记 `windowKey → activeTaskId`；注入 `viewedTaskIds`；在 `syncTaskRealtimeWorkspaceKeys` 回调与窗口 closed 处调用 `syncLocalTaskApiOpenWorkspaces`（窗口 closed 同时删激活任务条目）。不改 channels / platform / preload / renderer / web / client / ui。
+- Modify: `packages/shared/src/validation.ts`：op 联合加 Main 内部 `reclaim`（带 viewedTaskIds）；删除请求消息的 `autoOpened` 字段。
+- Modify: `packages/desktop/src/host/localTaskApiResponder.ts`：删除 Host 侧标记与计时器，实现 `reclaim` op（查看中、未结束任务、请求活动三项判定 → 回收闸 → 释放 agent 与缓冲，回 released/busy）。
+- Modify: `architecture-policy.yaml`（新文件登记）、`scripts/engineering-test-files.json`（新测试登记）、`docs/local-task-api.md`、卡片、依赖声明、CHANGELOG。
+- Tests: `packages/desktop/test/localTaskApiReclaim.test.ts`（新建：Main 计时、viewedTaskIds、标签关闭复查与到点兜底、反复回收、busy 与派发失败顺延、日志；collectViewedTaskIds 的可见/最小化/空白页）、`localTaskApiResponder.test.ts`（reclaim op 各分支）、`localTaskApi.test.ts`（请求消息只有 type/requestId/op）、`packages/shared/test/localTaskApiProtocol.test.ts`（reclaim op schema、autoOpened 被 strict 拒绝）。
 
-**验证:** 同 Task 7，外加 AC-013 十项逐条对应用例。
+**验证:** `pnpm typecheck`；`pnpm lint`；`pnpm architecture:check --changed`；`pnpm test:engineering` 五个补丁测试文件；`oxfmt --check`；AC-013 十项逐条对应用例。
 
 ---
 

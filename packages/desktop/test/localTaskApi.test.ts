@@ -402,8 +402,6 @@ describe("localTaskApi", () => {
     await waitForCaptured(captured, 1);
     expect(captured[0].type).toBe("local-task-api-request");
     expect(captured[0].requestId.length).toBeGreaterThan(0);
-    // 已打开的 workspace 不是本 API 打开的，不得带自动打开标注（Host 不会回收它）。
-    expect(captured[0].autoOpened).toBeUndefined();
     expect(captured[0].op).toEqual({
       kind: "create",
       workspacePath: OPEN_WS,
@@ -1707,8 +1705,8 @@ describe("localTaskApi", () => {
     await waitForCaptured(captured, 1);
     expect(openWorkspace).toHaveBeenCalledTimes(1);
     expect(captured[0].op).toEqual({ kind: "create", workspacePath: "/ws/new", prompt: "hi" });
-    // 自动打开的 workspace 向 Host 标注，Host 据此在空闲后回收 agent 进程。
-    expect(captured[0].autoOpened).toBe(true);
+    // 自动打开标记留在 Main（localTaskApiReclaim.ts），请求消息只有 type/requestId/op。
+    expect(Object.keys(captured[0]).sort()).toEqual(["op", "requestId", "type"]);
     resolveLocalTaskApiResponse({
       requestId: captured[0].requestId,
       ok: true,
