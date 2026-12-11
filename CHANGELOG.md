@@ -10,14 +10,13 @@
 
 ### 变更
 
-- 同步上游 ZCode v4.2.0（`origin/main` 82a618d4），本机任务 API 在新版本上照常工作：`turn.steerQueued` 的 `inputPresentation` 改用上游自带定义（`nonEmptyString` 可选、不复制 CLI 枚举），本仓库的 7 值枚举删除；上游删除 `packages/shared/test/zcodeProtocol.test.ts` 后，本机任务 API 的 shared schema 测试移到 `packages/shared/test/localTaskApiProtocol.test.ts`。
+- 同步上游 ZCode v4.2.0（`origin/main` 82a618d4），本机任务 API 在新版本上照常工作：`turn.steerQueued` 携带 `inputPresentation` 时不再被桌面 strict 校验以 unrecognized_keys 丢弃整条事件（此前 `input.steered` 永不到达，真机 2026-10-28 日志实锤，GUI 同受影响），字段改用上游 v4.2.0 自带定义（`nonEmptyString` 可选、不复制 CLI 枚举），本仓库的 7 值枚举删除；上游删除 `packages/shared/test/zcodeProtocol.test.ts` 后，本机任务 API 的 shared schema 测试移到 `packages/shared/test/localTaskApiProtocol.test.ts`。
 
 ### 修复
 
-- 本机任务 API 自动打开的 workspace 空闲回收：本 API 自动打开的工作区在 5 分钟无请求且没有未结束任务（运行中、等权限或输入）后，由所属 Host 经 `releaseWorkspacePreparation` 释放 agent（独占进程的停掉 `zcode-cli` 及其 MCP 子进程；落在共享本地任务进程上的只关闭该工作区的会话）；回收进行中到达的请求排在回收之后再进入服务层；回收成功即解除自动打开标记（用户之后手动重开的同一目录不再被回收）；排期、顺延、释放三处打日志。用户手动打开的工作区不受影响。
+- 本机任务 API 自动打开的 workspace 空闲回收：本 API 自动打开的工作区在 5 分钟无请求且没有未结束任务（运行中、等权限或输入）后，由所属 Host 经 `releaseWorkspacePreparation` 停掉该工作区的 agent 进程（`zcode-cli` 及其 MCP 子进程），并释放本 API 对该工作区任务的事件缓冲与流订阅（之后查询懒重建，旧水位回 `{resync:true}`）；回收进行中到达的请求排在回收之后再进入服务层；回收成功即解除自动打开标记（用户之后手动重开的同一目录不再被回收）；顺延、释放、失败三处打日志，日志以路径 sha256 前 8 位标识工作区、不含路径。用户手动打开的工作区不受影响。
 
 - 本机任务 API 第五轮修复：`input.steered` 事件的 `commandId` 取 CLI 事件的 `inputId`（= 202 应答的 commandId，关联键可对账；旧取 `pendingInputId` 带 `queue_` 前缀对不上）；空闲任务收到 steer 按实际去向应答 `delivery:"sent"`；`POST /:id/messages` 增加可选 `clientRequestId` 幂等键（每任务命名空间、10 分钟去重、in-flight 共享应答、命中回首次应答）。
-- 修复（上游）：`turn.steerQueued` 携带 `inputPresentation` 时不再被桌面 strict 校验以 unrecognized_keys 丢弃整条事件（此前 `input.steered` 永不到达，真机 2026-10-28 日志实锤，GUI 同受影响）；字段定义随上游 ZCode v4.2.0（`nonEmptyString` 可选）。
 ### 内部
 
 - 新增 main↔host 消息对 `LocalTaskApiRequest` / `LocalTaskApiResponse`（requestId 关联），Main 按 workspace 经 taskRealtimeBus hosts 注册表路由到拥有该工作区的窗口 Host；事件 ring buffer（每任务 500 条）在 Host 侧，Main 不承载任务业务状态；Host 退出时 Main 立即结清其在飞请求。
@@ -25,6 +24,6 @@
 - `IZCodeTaskService.sendPrompt` 新增可选 `requestedDelivery`（"startNow"|"queue"|"guide"），透传 v4 sendText 的同名字段——无界面路径获得与 GUI 完全一致的运行中引导（steer）原语；本机任务 API 的 steer/queue 改走该参数，废弃 enqueue+promote 近似（真机证实只是插队首）。带 attachments 时该参数不生效（legacy 发送路径，接口注释已写明）。
 - 本机任务 API 派发时选择模型：create 的 `modelSelection` 透传 `IZCodeTaskService.createTask`（strict schema 双层校验，deprecated 的 model/thoughtLevel 不用）；`GET /api/models` 复用 `IModelSelectionService.getView()`（GUI 新建对话同源：候选 providers[].models、思考档位 optionSpecs.reasoningLevel.values、默认 preferredSelection）投影精简结构；`POST /api/tasks/:id/model` 复用 `setModel` 换模型（运行中允许——GUI 仅 Highspeed 激活时锁，该状态 Host 侧不可见；clientRequestId 幂等独立 model 命名空间）。Main 传输纯工具与两条模型路由拆出 `localTaskApiHttpUtil.ts` / `localTaskApiModelRoutes.ts`（守 800 行 lint 上限）。
 - 模型选择加固（真机反馈）：`GET /api/models` 每模型加 `defaultThoughtLevel`（GUI 新建对话同源默认=最高档 values.at(-1)，与 completeNewModelSelection 一致；无档位模型不给）；create 与 `POST /:id/model` 的 modelSelection 经 `getView({selection})` 预检——缺 reasoningLevel 且模型有档位时自动补同一默认、注册表可判定失败（provider/model 不存在、账号态不可用、档位不支持）回 `400 invalid_model_selection`（不再 503）、无 issue 透传 effectiveSelection（account-plan providerId 归一）。
-- 第七轮修复：workspace 自动打开等待期每 2s 重发 openWorkspace（治愈上游 pendingOpenWorkspaceRequest 单槽在跨 workspace 并发下的后到覆盖先到；重发幂等——renderer 对已开目录只激活标签）；open 失败日志去除 workspacePath 改 `request=<requestId>` 关联；上游文档 Limitations 的 modelSelection 预检矛盾、远端 workspace 错误码口径、GET /api/models 自动打开口径同步修正；conversation-protocol-declaration 的 steerQueued 字段清单补 inputPresentation。
+- 第七轮修复：workspace 自动打开等待期每 2s 重发 openWorkspace（治愈上游 pendingOpenWorkspaceRequest 单槽在跨 workspace 并发下的后到覆盖先到；重发幂等——renderer 对已开目录只激活标签）；open 失败日志去除 workspacePath 改 `request=<requestId>` 关联；上游文档 Limitations 的 modelSelection 预检矛盾、远端 workspace 错误码口径、GET /api/models 自动打开口径同步修正。
 - workspace 自动打开：`localTaskApi.ts` 经注入的 openWorkspace（main/index.ts 实现：强制升级 blocked、isValidLocalWorkspaceDirectory invalid、无窗 ensurePrimaryWindow、handleOpenWorkspacePath 同链路）在 dispatcher 未命中 Host 时打开工作区并轮询等待注册；等待/去重/错误码收敛在新模块 `localTaskApiWorkspaceOpener.ts`（30s 上限、250ms 轮询、同 workspace in-flight 共享、settle 即清）。
 - 曾实现的「本机 Webhook Bot 入站端点」（services 共享回调抽取、server 路由改造、UI webhook 入口）整体回退：webhook bot 单会话语义满足不了多对话并行与运行中补充消息（docs/decisions/2026-10-28-webhook-bot-ingress-to-local-task-api.md）。

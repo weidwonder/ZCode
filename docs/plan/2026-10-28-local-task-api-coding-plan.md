@@ -2,7 +2,7 @@
 lifecycle: active
 superseded_by: ''
 archived: ''
-last_confirmed: '2026-10-28'
+last_confirmed: '2026-12-11'
 authority_refs:
   - 'LocalTaskApiRequest/Response 消息形状（spec §2）'
   - 'Host responder 八 op 行为（spec §4）'
@@ -47,7 +47,7 @@ authority_refs:
 - Host：send/stop/events 前置 getTaskMeta 归属校验；create 部分失败 201+warning；summary 用真实字段；get 单读快照；终态修剪；op 异常固定文案。
 - 测试：Main 21→28、Host 18→24（详见 spec AC-008/009；52/52 实测全绿）。
 
-**验证:** `pnpm vitest run packages/desktop/test/localTaskApiResponder.test.ts` + `pnpm typecheck`。
+**验证:** `pnpm test:engineering packages/desktop/test/localTaskApiResponder.test.ts` + `pnpm typecheck`。
 
 ### Task 2（haiku）：Main HTTP + 接线 + 测试
 
@@ -63,7 +63,7 @@ authority_refs:
 
 **要点:** 校验顺序 Host头→Bearer(sha256+timingSafeEqual)→Content-Type→大小；开关 token≥32；路由：URL → taskId 查归属表（send/stop/get/events）→ workspacePath → resolveHost → dispatch；无 Host → 409（create/list）或 503（有归属但 Host 全没了→409，见 spec 决策表）；日志含拒绝计数。
 
-**验证:** `pnpm vitest run packages/desktop/test/localTaskApi.test.ts` + typecheck。
+**验证:** `pnpm test:engineering packages/desktop/test/localTaskApi.test.ts` + typecheck。
 
 ### Task 3（haiku）：上游文档
 
@@ -92,10 +92,35 @@ authority_refs:
 
 - 批 1（haiku）：`localTaskApiWorkspaceOpener.ts`（open→有界等待 30s/250ms、同 workspace in-flight 去重、invalid/blocked/timeout 错误码）+ main/index.ts 注入（handleOpenWorkspacePath 同链路）+ 测试 +7。
 - 批 2（haiku）：跨 workspace 单槽覆盖修复——等待期每 2s 重发 openWorkspace（幂等：renderer handleSelectProject 已开只激活）+ open 失败日志去路径改 request= 关联 + 跨 workspace 并发用例 + account-connection-unavailable 用例。
-- r8（两批 haiku）：shared steerQueued schema 补 inputPresentation（fix 单列提交）；responder 模型选择预检（getView({selection})、补 defaultThoughtLevel 最高档、400 invalid_model_selection）+ 用例 +9。
+- r8（两批 haiku）：shared steerQueued schema 补 inputPresentation（fix 单列提交；v4.2.0 起由上游定义取代，本仓库枚举已删）；responder 模型选择预检（getView({selection})、补 defaultThoughtLevel 最高档、400 invalid_model_selection）+ 用例 +9。
 - 主会话：打开链路调查（handleOpenWorkspacePath/completeNewModelSelection cite）、文档与卡片、审读、亲验、提交（6ccaccbb/dbacbbd8/2aee92d8/8cc0de0f/904f6866 及 r9 轮）。
 
 **验证:** 同 Task 4 全量五件套（r9 轮：Main 52 + Host 47 共 99 例 + shared 85 例、lint 0 errors、architecture 0 违规、lint-cards 0 违规）。
+
+### Task 7（上游 v4.2.0 同步后的评审修复，第一阶段，本会话）
+
+**满足:** FR-021 中与回收范围无关的部分（缓冲释放、日志、未结束任务判定）及评审门 B 组 ｜ **依赖:** 合并上游 v4.2.0
+
+- responder：回收成功后释放该 workspace 全部任务的事件缓冲与流订阅（缓冲记 workspacePath，与终态修剪共用释放函数，只删自己）；events 水位超过当前缓冲 → `{resync:true}`；已缓冲任务快照里等权限/等输入算未结束；回收日志用路径 sha256 前 8 位、错误文本里的路径替换掉、排期不打日志。
+- 测试：先红后绿的三条（缓冲释放与订阅 +1、日志不含路径、等权限挡回收）；失败日志断言改为失败分支原文（删分支即红）。
+- 测试登记：四个补丁测试文件在 `scripts/engineering-test-files.json`（偏离与理由见依赖声明）。
+
+**验证:** `pnpm typecheck`；`pnpm lint`；`pnpm test:engineering packages/desktop/test/localTaskApi.test.ts packages/desktop/test/localTaskApiResponder.test.ts packages/desktop/test/localTaskApiWorkspaceOpener.test.ts packages/shared/test/localTaskApiProtocol.test.ts`。
+
+### Task 8（FR-021 回收范围，第二阶段，过稿后实施）
+
+**满足:** FR-021、AC-013 ｜ **依赖:** spec 过稿（拍板人 weidwonder）、Task 7
+
+**Files:**
+- Modify: `packages/desktop/src/main/localTaskApi.ts`（或拆出 `localTaskApiReclaim.ts` 守 800 行）：Main 持有自动打开标记与 5 分钟计时器、到点判定（标签已关 / 正在查看 / 发 `reclaim` op）、标签关闭重算入口。
+- Modify: `packages/desktop/src/main/index.ts`：注入 resolveHost、「是否正在查看」判定（窗口可见未最小化 + 激活标签），在 `syncTaskRealtimeWorkspaceKeys` 回调与窗口 closed 处调用标签关闭重算。
+- Modify: `packages/shared/src/channels.ts`、`packages/shared/src/platform.ts`、`packages/desktop/src/preload/index.ts`、`packages/desktop/src/renderer/src/desktopPlatform.ts`、`packages/web/src/platform/index.ts`、`packages/client/src/globals.d.ts`、`packages/ui/src/root/useRootPlatformEffects.ts`：新增 `SyncActiveWorkspaceTab`（renderer→Main，激活标签的本地 workspacePath 或 null）。
+- Modify: `packages/shared/src/validation.ts`：op 联合加 Main 内部 `reclaim`；删除请求消息的 `autoOpened` 字段。
+- Modify: `packages/desktop/src/host/localTaskApiResponder.ts`：删除 Host 侧标记与计时器，实现 `reclaim` op（回收闸、未结束判定、释放、缓冲释放，回 released/busy）。
+- Modify: `architecture-policy.yaml`（若拆新文件）、`docs/local-task-api.md`、卡片、CHANGELOG。
+- Tests: `packages/desktop/test/localTaskApi.test.ts`（Main 计时、查看态、标签关闭、reclaim op 派发与顺延）、`localTaskApiResponder.test.ts`（reclaim op 各分支）、`packages/shared/test/localTaskApiProtocol.test.ts`（reclaim op schema、autoOpened 字段已删）。
+
+**验证:** 同 Task 7，外加 AC-013 十项逐条对应用例。
 
 ---
 
