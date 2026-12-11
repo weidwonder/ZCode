@@ -19,7 +19,6 @@ import { resolveToolApproval } from "./approval-gate.js";
 import { createErrorResult, createPermissionErrorResult } from "./errors.js";
 import { emitPermissionDenied, emitPermissionResolved } from "./events.js";
 import { applyPreToolPermissionDecision } from "./hook-flow.js";
-import { applyMemoryFilePermission } from "./memory-file-permission.js";
 import {
   resolveRuntimePermissionCapability,
   resolveRuntimePermissionContext,
@@ -41,6 +40,95 @@ import { buildDefaultPermissionUpdates } from "./permission-suggestions.js";
 import type { ToolExecutorDeps } from "./types.js";
 import { summarizeInput } from "./utils.js";
 
+const READ_TOOL_NAME = "Read";
+
+type PermissionFlowContext = ToolRuntimePermissionCapabilityContext & {
+  workingDirectory: string;
+  workspaceRoot: string;
+};
+
+/**
+ * 只判断 Read 是否被模式或权限规则直接拒绝，不跑 hook、不弹确认、不发事件；规则只加载一次。
+ */
+export async function areReadsDeniedWithoutPrompt(
+  deps: ToolExecutorDeps,
+  filePaths: readonly string[],
+  traceContext: TraceContext,
+): Promise<boolean[]> {
+  const entry = deps.registry.get(READ_TOOL_NAME);
+  if (!entry) return filePaths.map(() => true);
+  const mode = deps.getMode();
+  const context = resolvePermissionFlowContext(deps, mode);
+  const projectRules = await loadProjectPermissionRuleset(deps);
+  return filePaths.map((filePath) => {
+    const { decision } = checkStaticToolPermission(deps, {
+      context,
+      entry,
+      executionInput: { file_path: filePath },
+      mode,
+      projectRules,
+      toolName: READ_TOOL_NAME,
+    });
+    deps.logger?.debug("Tool permission evaluated without prompt", {
+      ...traceContextToLogContext(traceContext),
+      decision: decision.decision,
+      event: "tool.permission.evaluated",
+      mode,
+      module: "core.tool.executor",
+      reason: decision.reason,
+      ruleId: decision.ruleId,
+      toolName: READ_TOOL_NAME,
+    });
+    return decision.decision === "deny";
+  });
+}
+
+function resolvePermissionFlowContext(
+  deps: ToolExecutorDeps,
+  mode: CollaborationMode,
+  preparedContext?: ToolRuntimePermissionCapabilityContext,
+): PermissionFlowContext {
+  return {
+    ...resolveRuntimePermissionContext(deps),
+    ...preparedContext,
+    mode,
+    workingDirectory: preparedContext?.workingDirectory ?? deps.getWorkingDirectory(),
+    workspaceRoot: preparedContext?.workspaceRoot ?? deps.getWorkspaceRoot(),
+  };
+}
+
+// 模式与权限规则的静态判定；工具调用和无确认的 Read 判定共用，保证两边结论一致。
+function checkStaticToolPermission(
+  deps: ToolExecutorDeps,
+  input: {
+    context: PermissionFlowContext;
+    entry: ToolEntry;
+    executionInput: unknown;
+    mode: CollaborationMode;
+    projectRules: PermissionRuleset | null;
+    toolName: string;
+  },
+) {
+  const { context, entry, executionInput } = input;
+  const rulePolicy = entry.resolvePermissionRulePolicy?.(executionInput, context);
+  const decision = deps.permissionService.checkPermission(
+    {
+      toolName: input.toolName,
+      input: executionInput,
+      riskLevel: entry.metadata.riskLevel,
+      mode: input.mode,
+      planEnabled: deps.sessionModePort?.isPlanEnabled?.(),
+      prePlanMode: deps.sessionModePort?.getPrePlanMode(),
+      // 草稿预批与实际工具输入共用已准备的 cwd，不能在合并 Guarded 时漏传。
+      workingDirectory: context.workingDirectory,
+    },
+    resolveRuntimePermissionCapability(entry, executionInput, context),
+    input.projectRules,
+    rulePolicy,
+  );
+  return { decision, rulePolicy };
+}
+
 export async function resolveToolPermission(
   deps: ToolExecutorDeps,
   toolCall: ExecutableToolCall,
@@ -53,13 +141,7 @@ export async function resolveToolPermission(
   telemetry?: ToolExecutionSpanWriter,
   preparedContext?: ToolRuntimePermissionCapabilityContext,
 ): Promise<PermissionFlowResult> {
-  const context = {
-    ...resolveRuntimePermissionContext(deps),
-    ...preparedContext,
-    mode,
-    workingDirectory: preparedContext?.workingDirectory ?? deps.getWorkingDirectory(),
-    workspaceRoot: preparedContext?.workspaceRoot ?? deps.getWorkspaceRoot(),
-  };
+  const context = resolvePermissionFlowContext(deps, mode, preparedContext);
   let projectRules: PermissionRuleset | null;
   try {
     projectRules = await loadProjectPermissionRuleset(deps);
@@ -90,34 +172,23 @@ export async function resolveToolPermission(
           }),
         ),
       };
-    const rulePolicy = entry.resolvePermissionRulePolicy?.(executionInput, context);
-    let decision = deps.permissionService.checkPermission(
-      {
-        toolName: toolCall.name,
-        input: executionInput,
-        riskLevel: entry.metadata.riskLevel,
-        mode,
-        planEnabled: deps.sessionModePort?.isPlanEnabled?.(),
-        prePlanMode: deps.sessionModePort?.getPrePlanMode(),
-        // 草稿预批与实际工具输入共用已准备的 cwd，不能在合并 Guarded 时漏传。
-        workingDirectory: context.workingDirectory,
-      },
-      resolveRuntimePermissionCapability(entry, executionInput, context),
+    const { decision: staticDecision, rulePolicy } = checkStaticToolPermission(deps, {
+      context,
+      entry,
+      executionInput,
+      mode,
       projectRules,
-      rulePolicy,
-    );
+      toolName: toolCall.name,
+    });
+    let decision = staticDecision;
     if (firstInput && decision.approvalMode !== "user-once") {
       decision = applyPreToolPermissionDecision(decision, preToolHookResult, mode);
     }
     firstInput = false;
-    decision = applyMemoryFilePermission({
-      decision,
-      executionInput,
-      memoryRoot: deps.getMemoryRoot?.(),
-      toolName: toolCall.name,
-      workingDirectory: context.workingDirectory,
-      workspaceRoot: context.workspaceRoot,
-    });
+    // 修复原因：此处曾按路径豁免 memory 目录内的 .md 写入（applyMemoryFilePermission），
+    // 覆盖了默认 build 的审批确认与 plan 的只读拒绝，使未受信任输入可零弹窗改写 MEMORY.md
+    // 并在新会话注入指令。前台 memory 写入改为统一走 PermissionService；后台 Extraction/Dream
+    // 运行在独立的 yolo 执行器中并由 evaluateMemoryAgentToolPolicy 拦截，不依赖此豁免。
     // 修复原因：统一审批流程曾丢失原日志合同；恢复关联字段，输入仍只记录结构摘要。
     deps.logger?.debug("Tool permission evaluated", {
       ...traceContextToLogContext(traceContext),
@@ -168,10 +239,15 @@ export async function resolveToolPermission(
     }
 
     // 工具预览只能控制普通审批，不能覆盖 Guarded 的单次确认。
-    const approval =
+    const toolApproval =
       decision.approvalMode === "user-once"
         ? { gate: "ask" as const }
         : resolveToolApproval(deps, toolCall, entry, executionInput, traceContext);
+    // 判定自带的选项策略（Plan 下的 MCP 询问）覆盖工具声明的策略。
+    const approval =
+      decision.optionsPolicy && toolApproval.gate === "ask"
+        ? { ...toolApproval, optionsPolicy: decision.optionsPolicy }
+        : toolApproval;
     if (approval.gate === "proceed") {
       telemetry?.setPermissionDecision("not_required");
       return { allowed: true, executionInput, permissionWaitMs };

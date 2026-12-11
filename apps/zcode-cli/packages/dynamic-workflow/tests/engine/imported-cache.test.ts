@@ -37,6 +37,11 @@ interface SetupOpts {
   caps?: Caps;
   importedCache?: ImportedRunCache;
   inheritedTokens?: number;
+  /**
+   * 脚本声明的 world.run 命令集。引擎对每条 run 请求核验命令在集合里（缺席即空集、一条也不能跑）。
+   * 缺省列出本文件大多数用例会执行的命令。
+   */
+  worldRunCommands?: ReadonlySet<string>;
 }
 
 function setup(opts: SetupOpts = {}) {
@@ -47,6 +52,7 @@ function setup(opts: SetupOpts = {}) {
     driver,
     caps: opts.caps ?? { maxConcurrency: 16 },
     askSpecs: ASK_SITES,
+    worldRunCommands: opts.worldRunCommands ?? new Set(["npm", "pnpm", "sed", "deploy.sh"]),
     validate: () => [],
     resumedFrom: "run-a",
     ...(opts.importedCache === undefined ? {} : { importedCache: opts.importedCache }),
@@ -432,6 +438,35 @@ describe("导入缓存 — world 节点", () => {
       status: "completed",
       inputHash: worldKey("run", ["deploy.sh"]),
       result: { exitCode: 0 },
+    });
+  });
+});
+
+describe("导入缓存 — world.run 的 opts 属于内容键", () => {
+  it("只改 opts.output 即新节点：不命中前驱的记录、live 执行，journal 的 input 带新 opts", async () => {
+    // 前驱是 full 模式跑的（结果里是全文）；修订成 discard 后若仍命中，脚本会拿到全文而
+    // journal 行声称 discard——同一份结果两种形状。opts 进 inputHash 才保证换模式就是新节点。
+    const fullArgs = ["pnpm", ["test"]];
+    const discardArgs = ["pnpm", ["test"], { output: "discard" }];
+    const cache = cacheOf(
+      [],
+      [[worldKey("run", fullArgs), [worldEntry("run", fullArgs, { exitCode: 0, stdout: "全文" })]]],
+    );
+    const { engine, driver, journal } = setup({ importedCache: cache });
+
+    expect(worldKey("run", discardArgs)).not.toBe(worldKey("run", fullArgs));
+    expect(worldKey("run", ["pnpm", ["test"], { output: { tail: 64 } }])).not.toBe(
+      worldKey("run", ["pnpm", ["test"], { output: { tail: 65 } }]),
+    );
+
+    const run = engine.worldRead("world#1", "run", discardArgs);
+    expect(driver.worldReads).toHaveLength(1);
+    driver.worldReads[0]?.deferred.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    await expect(run).resolves.toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    expect(journal.getNode(RUN, "world#1", 1)).toMatchObject({
+      kind: "world-run",
+      inputHash: worldKey("run", discardArgs),
+      input: { op: "run", args: discardArgs },
     });
   });
 });

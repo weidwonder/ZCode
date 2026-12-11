@@ -1705,6 +1705,8 @@ describe("localTaskApi", () => {
     await waitForCaptured(captured, 1);
     expect(openWorkspace).toHaveBeenCalledTimes(1);
     expect(captured[0].op).toEqual({ kind: "create", workspacePath: "/ws/new", prompt: "hi" });
+    // 自动打开标记留在 Main（localTaskApiReclaim.ts），请求消息只有 type/requestId/op。
+    expect(Object.keys(captured[0]).sort()).toEqual(["op", "requestId", "type"]);
     resolveLocalTaskApiResponse({
       requestId: captured[0].requestId,
       ok: true,

@@ -66,6 +66,7 @@ export interface CreateOfficialMcpAuthFetchInput {
   url: string;
   workspaceIdentity?: string;
   workspacePath?: string;
+  workspaceKey?: string;
 }
 
 /** 一次官方 MCP 响应中可用于关联的非敏感事实。不含 body、不含任何 header 值。 */
@@ -162,6 +163,7 @@ export function createOfficialMcpAuthFetch(
           targetOrigin: origin,
           ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
           ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
+          ...(input.workspaceKey ? { workspaceKey: input.workspaceKey } : {}),
           ...(init?.signal ? { signal: init.signal } : {}),
         });
         resolveDurationMs = Date.now() - resolveStartedAt;
@@ -335,7 +337,8 @@ export function createOfficialMcpAuthFetch(
   return authFetch as typeof globalThis.fetch;
 }
 
-const MAX_DIAGNOSTIC_RESPONSE_BYTES = 64 * 1024;
+// 大工具目录超过旧的 64 KiB 预算时，诊断会在交付原响应前等待副本取消。
+const MAX_DIAGNOSTIC_RESPONSE_BYTES = 1024 * 1024;
 
 async function classifyOfficialMcpResponse(
   response: Response,

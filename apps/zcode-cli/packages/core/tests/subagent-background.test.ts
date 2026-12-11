@@ -1,12 +1,17 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   HookEventName,
   SessionEventType,
+  createSessionEvent,
   createSessionId,
   createTurnId,
   modelMessageContentToText,
   type BackgroundResultOriginMeta,
   type CreateSessionInput,
+  type Logger,
   type ModelMessageContent,
   type MessageInfo,
   type MessagePart,
@@ -20,7 +25,11 @@ import {
   type TodoItem,
 } from "@zcode/contracts";
 import { formatTaskNotification } from "../src/runtime-task/notification.js";
-import { formatLocalAgentTaskNotification } from "../src/subagent/completion-notification.js";
+import { InMemoryRuntimeTaskRegistry } from "../src/runtime-task/registry.js";
+import {
+  formatLocalAgentTaskNotification,
+  localAgentSubagentResult,
+} from "../src/subagent/completion-notification.js";
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
 import { createRuntimeCommandId } from "../src/runtime/command-queue.js";
 import type { PromptRuntimeCommand } from "../src/runtime/command-queue.js";
@@ -29,6 +38,10 @@ import { createInMemoryHookRunner } from "../src/hooks/index.js";
 import { createExploreSubagentPort } from "../src/subagent/runner.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
 import { createTestModelFactory } from "./test-runtime-model.js";
+
+// 后台 agent 通知的固定 <note>；测试里写死，锁定字节。
+const LOCAL_AGENT_NOTE =
+  "A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.";
 
 describe("subagent background notifications", () => {
   it("formats local_agent task notification as user-role XML", () => {
@@ -54,7 +67,8 @@ describe("subagent background notifications", () => {
         "<tool-use-id>toolu_123</tool-use-id>",
         "<output-file>/tmp/zcode-agents/sess/agent/output.txt</output-file>",
         "<status>completed</status>",
-        "<summary>Agent &quot;Audit tests&quot; completed</summary>",
+        '<summary>Agent "Audit tests" completed</summary>',
+        `<note>${LOCAL_AGENT_NOTE}</note>`,
         "<result>child result</result>",
         "<usage><subagent_tokens>9</subagent_tokens><tool_uses>2</tool_uses><duration_ms>42</duration_ms></usage>",
         "</task-notification>",
@@ -79,19 +93,27 @@ describe("subagent background notifications", () => {
     expect(notification).not.toContain("tool_uses");
   });
 
-  it("formats completed, failed, and stopped local-agent notifications through one helper", () => {
+  // summary 措辞、每条都带 <note>、只转义 & < >、不输出 <error>；
+  // failed / killed 不带 usage，killed 按停止者措辞。
+  it("formats completed, failed, and killed local-agent notifications with the terminal notification shape", () => {
     const base = {
       agentId: "agent_helper",
-      agentType: "custom-reviewer",
-      description: "Review changes",
+      description: 'Review "auth" changes',
       outputFile: "/tmp/agent_helper/output.txt",
       parentToolCallId: "toolu_helper",
       totalDurationMs: 12,
     };
+    const header = [
+      "<task-notification>",
+      "<task-id>agent_helper</task-id>",
+      "<tool-use-id>toolu_helper</tool-use-id>",
+      "<output-file>/tmp/agent_helper/output.txt</output-file>",
+    ];
+    const note = `<note>${LOCAL_AGENT_NOTE}</note>`;
 
     const completed = formatLocalAgentTaskNotification({
       ...base,
-      result: "looks good",
+      result: 'It\'s done <ok> & "clean".',
       status: "completed",
       totalTokens: 7,
       totalToolUseCount: 1,
@@ -101,29 +123,80 @@ describe("subagent background notifications", () => {
       error: "child failed",
       status: "failed",
     });
-    const stopped = formatLocalAgentTaskNotification({
+    const failedWithoutReason = formatLocalAgentTaskNotification({
       ...base,
-      status: "stopped",
+      error: "",
+      status: "failed",
+    });
+    const stoppedByModel = formatLocalAgentTaskNotification({
+      ...base,
+      status: "killed",
+      stoppedBy: "model",
+    });
+    const stoppedByUser = formatLocalAgentTaskNotification({
+      ...base,
+      status: "killed",
+      stoppedBy: "user",
+    });
+    const stoppedBySystem = formatLocalAgentTaskNotification({
+      ...base,
+      status: "killed",
     });
 
-    expect(completed).toContain("<status>completed</status>");
-    expect(completed).toContain("<result>looks good</result>");
-    expect(completed).toContain(
-      "<summary>Agent custom-reviewer task &quot;Review changes&quot; completed.</summary>",
+    expect(completed).toBe(
+      [
+        ...header,
+        "<status>completed</status>",
+        '<summary>Agent "Review "auth" changes" finished</summary>',
+        note,
+        '<result>It\'s done &lt;ok&gt; &amp; "clean".</result>',
+        "<usage><subagent_tokens>7</subagent_tokens><tool_uses>1</tool_uses><duration_ms>12</duration_ms></usage>",
+        "</task-notification>",
+      ].join("\n"),
     );
-    expect(completed).not.toContain("<error>");
-    expect(completed).toContain("<subagent_tokens>7</subagent_tokens>");
-    expect(failed).toContain("<status>failed</status>");
-    expect(failed).toContain(
-      "<summary>Agent custom-reviewer task &quot;Review changes&quot; failed. child failed</summary>",
+    expect(failed).toBe(
+      [
+        ...header,
+        "<status>failed</status>",
+        '<summary>Agent "Review "auth" changes" failed: child failed</summary>',
+        note,
+        "</task-notification>",
+      ].join("\n"),
     );
-    expect(failed).toContain("<error>child failed</error>");
-    expect(stopped).toContain("<status>stopped</status>");
-    expect(stopped).toContain(
-      "<summary>Agent custom-reviewer task &quot;Review changes&quot; stopped.</summary>",
+    expect(failedWithoutReason).toContain(
+      '<summary>Agent "Review "auth" changes" failed: Unknown error</summary>',
     );
-    expect(stopped).not.toContain("<error>");
-    expect(stopped).not.toContain("Explore");
+    // 只有空白的失败原因与空串相同：summary 和结构化 error 都用 Unknown error。
+    const blankError = { error: " \n\t", status: "failed" as const };
+    expect(formatLocalAgentTaskNotification({ ...base, ...blankError })).toContain(
+      '<summary>Agent "Review "auth" changes" failed: Unknown error</summary>',
+    );
+    expect(localAgentSubagentResult(blankError)).toEqual({
+      status: "failed",
+      error: "Unknown error",
+    });
+    // 结构化 error 进入每一帧快照，需要上限；截断点落在代理对中间时丢掉半个字符。
+    const longError = `${"x".repeat(1998)}😀${"y".repeat(600)}`;
+    const longResult = localAgentSubagentResult({ error: longError, status: "failed" });
+    expect(longResult.error).toBe(`${"x".repeat(1998)}…`);
+    expect(
+      formatLocalAgentTaskNotification({ ...base, error: longError, status: "failed" }),
+    ).toContain(longError);
+    expect(stoppedByModel).toBe(
+      [
+        ...header,
+        "<status>killed</status>",
+        '<summary>Agent "Review "auth" changes" was stopped by ZCode</summary>',
+        note,
+        "</task-notification>",
+      ].join("\n"),
+    );
+    expect(stoppedByUser).toContain(
+      '<summary>Agent "Review "auth" changes" was stopped by user</summary>',
+    );
+    expect(stoppedBySystem).toContain(
+      '<summary>Agent "Review "auth" changes" was stopped</summary>',
+    );
   });
 
   it("drains pending background notifications as strict snapshot batches", async () => {
@@ -269,14 +342,24 @@ describe("subagent background notifications", () => {
     const backgroundMessages = sessionStore.savedMessages.filter(
       (message) => message.source === "background_task",
     );
+    // 每批一条消息；第二批的两条通知是同一条消息的两个文本 part（存储没有事务入口时逐条写入）。
+    const notification = (id: number) =>
+      `<task-notification>\n<task-id>agent_idle_${id}</task-id>\n</task-notification>`;
     expect(
-      sessionStore.savedParts.filter(
-        (part) =>
-          part.type === "text" &&
-          part.metadata?.source === "background_task" &&
-          part.metadata?.visibility === "model-only",
-      ),
-    ).toHaveLength(3);
+      sessionStore.savedParts
+        .filter(
+          (part) =>
+            part.type === "text" &&
+            part.metadata?.source === "background_task" &&
+            part.metadata?.visibility === "model-only",
+        )
+        .map((part) => [part.messageID, part.type === "text" ? part.text : ""]),
+    ).toEqual([
+      [backgroundMessages[0]!.id, notification(1)],
+      [backgroundMessages[1]!.id, notification(2)],
+      [backgroundMessages[1]!.id, notification(3)],
+      [backgroundMessages[2]!.id, notification(4)],
+    ]);
     expect(backgroundMessages.map((message) => message.metadata?.originMeta)).toEqual([
       {
         backgroundSource: "subagent",
@@ -319,6 +402,12 @@ describe("subagent background notifications", () => {
       )
       .filter((payload) => payload.inputSource === "background_task");
     expect(wakeTurns).toHaveLength(3);
+    // 这一轮的输入文本仍以 "\n\n" 相连，App 据此逐条解析任务卡片。
+    expect(wakeTurns.map((turn) => (turn as { input?: string }).input)).toEqual([
+      notification(1),
+      `${notification(2)}\n\n${notification(3)}`,
+      notification(4),
+    ]);
     expect(new Set(wakeTurns.map((turn) => turn.inputId)).size).toBe(3);
     for (const turn of wakeTurns) {
       expect(turn.inputId).toMatch(
@@ -1302,6 +1391,54 @@ describe("subagent background notifications", () => {
     expect(requestCount).toBe(2);
   });
 
+  it("moves a foreground local agent to background after the configured timeout", async () => {
+    const sessionId = createSessionId("subagent-auto-background");
+    const turnId = createTurnId("subagent-auto-background-turn");
+    const childGate = createDeferred<void>();
+    const notifications: Array<Record<string, unknown>> = [];
+    const port = createExploreSubagentPort({
+      autoBackgroundMs: 1,
+      createAgentId: () => "agent_auto_background",
+      emitParentEvent: async () => {},
+      enqueueParentTaskNotification: (notification) => {
+        notifications.push(notification);
+      },
+      runExploreAgent: async (request) => {
+        await request.onSessionReady?.();
+        await childGate.promise;
+        return {
+          events: [],
+          response: "auto background child finished",
+          traceId: "trace_subagent_auto_background",
+        };
+      },
+    });
+
+    const output = await port.run(createSubagentRunRequest({ sessionId, turnId }));
+
+    expect(output).toMatchObject({
+      status: "async_launched",
+      agentId: "agent_auto_background",
+      backgroundTaskId: "agent_auto_background",
+    });
+    childGate.resolve();
+    await waitForCondition(() => notifications.length === 1);
+    expect(notifications[0]).toMatchObject({
+      originMeta: {
+        backgroundSource: "subagent",
+        title: "Auto background test",
+        workId: "agent_auto_background",
+        subagentResult: { status: "completed" },
+      },
+      taskId: "agent_auto_background",
+    });
+    expect(notifications[0]?.text).toContain("<task-id>agent_auto_background</task-id>");
+    expect(notifications[0]?.text).toContain("<status>completed</status>");
+    // 框架只用于同步返回的工具结果；后台完成通知里的报告原样放进 <result>。
+    expect(notifications[0]?.text).toContain("<result>auto background child finished</result>");
+    expect(notifications[0]?.text).not.toContain("[Subagent hand-back]");
+  });
+
   it("preserves the provider cause across failed background local-agent surfaces", async () => {
     const providerMessage = [
       "Requests are too frequent.",
@@ -1311,6 +1448,7 @@ describe("subagent background notifications", () => {
     const sessionId = createSessionId("subagent-background-rate-limit");
     const turnId = createTurnId("subagent-background-rate-limit-turn");
     const notifications: string[] = [];
+    const notificationOriginMetas: unknown[] = [];
     const emittedEvents: SessionEvent[] = [];
     const providerError = Object.assign(new Error(providerMessage), {
       code: "model_rate_limited",
@@ -1326,8 +1464,9 @@ describe("subagent background notifications", () => {
       emitParentEvent: async (event) => {
         emittedEvents.push(event);
       },
-      enqueueParentTaskNotification: ({ text }) => {
+      enqueueParentTaskNotification: ({ originMeta, text }) => {
         notifications.push(text);
+        notificationOriginMetas.push(originMeta);
       },
       runExploreAgent: async (request) => {
         await request.onSessionReady?.();
@@ -1343,10 +1482,19 @@ describe("subagent background notifications", () => {
 
     const notification = notifications[0]!;
     expect(notification).toContain(
-      `<summary>Agent general-purpose task &quot;Auto background test&quot; failed. ${providerMessage}</summary>`,
+      `<summary>Agent "Auto background test" failed: ${providerMessage}</summary>`,
     );
-    expect(notification).toContain(`<error>${providerMessage}</error>`);
+    expect(notification).not.toContain("<error>");
     expect(notification).not.toContain("Turn execution failed");
+    // child 没写过正文，失败通知不带部分报告。
+    expect(notification).not.toContain("<result>");
+    // 失败原文结构化下发，App 不从 summary 文本解析。
+    expect(notificationOriginMetas).toEqual([
+      expect.objectContaining({
+        backgroundSource: "subagent",
+        subagentResult: { status: "failed", error: providerMessage },
+      }),
+    ]);
     expect(await port.getTask?.("agent_background_rate_limit")).toMatchObject({
       status: "failed",
       error: providerMessage,
@@ -1360,6 +1508,250 @@ describe("subagent background notifications", () => {
         }),
       }),
     );
+  });
+
+  it("adds the partial report to failed background notifications", async () => {
+    // 回归：后台失败通知原来不带 <result>。现在取本次运行最近一段非空 step 正文，
+    // 原样放进 <result>（不套框架）；sink 转发的其他 session 事件不算。
+    const notifications: string[] = [];
+    const port = createExploreSubagentPort({
+      createAgentId: () => "agent_background_partial",
+      emitParentEvent: async () => {},
+      enqueueParentTaskNotification: ({ text }) => {
+        notifications.push(text);
+      },
+      runExploreAgent: async (request) => {
+        await request.onSessionReady?.();
+        request.onEvent?.(subagentModelStep(request.sessionId, "Interim findings: module A."));
+        request.onEvent?.(subagentModelStep(request.sessionId, ""));
+        request.onEvent?.(
+          subagentModelStep(createSessionId("subagent-background-other"), "Foreign findings."),
+        );
+        throw new Error("Requests are too frequent.");
+      },
+    });
+
+    await port.start?.(
+      createSubagentRunRequest({
+        sessionId: createSessionId("subagent-background-partial"),
+        turnId: createTurnId("subagent-background-partial-turn"),
+      }),
+    );
+    await waitForCondition(() => notifications.length === 1);
+
+    expect(notifications[0]).toContain("<status>failed</status>");
+    expect(notifications[0]).toContain("<result>Interim findings: module A.</result>");
+    expect(notifications[0]).not.toContain("Foreign findings.");
+    expect(notifications[0]).not.toContain("[Subagent hand-back]");
+  });
+
+  it("adds the partial report when an auto-backgrounded local agent fails", async () => {
+    // 转后台前写的正文也属于本次运行，转后台后失败时同样带上。
+    const childGate = createDeferred<void>();
+    const notifications: string[] = [];
+    const port = createExploreSubagentPort({
+      autoBackgroundMs: 1,
+      createAgentId: () => "agent_auto_background_partial",
+      emitParentEvent: async () => {},
+      enqueueParentTaskNotification: ({ text }) => {
+        notifications.push(text);
+      },
+      runExploreAgent: async (request) => {
+        await request.onSessionReady?.();
+        request.onEvent?.(subagentModelStep(request.sessionId, "Findings before backgrounding."));
+        await childGate.promise;
+        throw new Error("Requests are too frequent.");
+      },
+    });
+
+    const output = await port.run(
+      createSubagentRunRequest({
+        sessionId: createSessionId("subagent-auto-background-partial"),
+        turnId: createTurnId("subagent-auto-background-partial-turn"),
+      }),
+    );
+    expect(output).toMatchObject({ status: "async_launched" });
+    childGate.resolve();
+    await waitForCondition(() => notifications.length === 1);
+
+    expect(notifications[0]).toContain("<status>failed</status>");
+    expect(notifications[0]).toContain("<result>Findings before backgrounding.</result>");
+  });
+
+  it("still fails and notifies when the failed-run artifacts cannot be written", async () => {
+    // 回归：failed 文件写不出时原来直接抛错，任务一直停在 running，main 收不到通知（07-subagent.md 后台流程第 7 步）。
+    // 现在先认领 failed、入队通知，再写文件；写不出只记 warn，终态事件照写，最后再抛出写入错误。
+    const outputRootDir = await mkdtemp(join(tmpdir(), "zcode-subagent-artifacts-fail-"));
+    const sessionId = createSessionId("subagent-artifacts-fail");
+    const registry = new InMemoryRuntimeTaskRegistry();
+    const notifications: string[] = [];
+    const events: string[] = [];
+    const warn = vi.fn();
+    try {
+      const port = createExploreSubagentPort({
+        createAgentId: () => "agent_artifacts_fail",
+        emitParentEvent: async (event) => {
+          events.push(event.type);
+        },
+        enqueueParentTaskNotification: ({ text }) => {
+          notifications.push(text);
+        },
+        logger: { debug() {}, info() {}, warn, error() {} } as unknown as Logger,
+        outputRootDir,
+        runtimeTaskRegistry: registry,
+        runExploreAgent: async (request) => {
+          await request.onSessionReady?.();
+          // output.txt 换成目录：之后 failed 的结果文件写不出。
+          const outputFile = join(outputRootDir, sessionId, "agent_artifacts_fail", "output.txt");
+          await rm(outputFile, { force: true });
+          await mkdir(outputFile, { recursive: true });
+          throw new Error("provider overloaded");
+        },
+      });
+
+      await port.start?.(
+        createSubagentRunRequest({
+          sessionId,
+          turnId: createTurnId("subagent-artifacts-fail-turn"),
+        }),
+      );
+      await waitForCondition(() => events.includes(SessionEventType.SubagentStopped));
+
+      // 失败原因是 child 的错误，不是写入错误。
+      expect(registry.get("agent_artifacts_fail")).toMatchObject({
+        status: "failed",
+        error: "provider overloaded",
+      });
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("<status>failed</status>");
+      expect(events).toContain(SessionEventType.BackgroundTaskCompleted);
+      expect(warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          background: true,
+          event: "subagent.artifacts_failed",
+          status: "failed",
+        }),
+      );
+      // 写入错误在终态之后照样抛出，和原来一样经 cleanupErrors 在 close() 时报告。
+      const closeError = await port.close!().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(closeError).toBeInstanceOf(AggregateError);
+      expect((closeError as AggregateError).errors).toContainEqual(
+        expect.objectContaining({ message: expect.stringContaining("output.txt") }),
+      );
+    } finally {
+      await rm(outputRootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { status: "completed", childError: undefined },
+    { status: "failed", childError: new Error("child failed") },
+  ])(
+    "writes SubagentStopped($status) when a foreground agent's artifacts cannot be written",
+    async ({ status, childError }) => {
+      // 回归：前台收尾先提交终态再写结果文件；写文件失败原来直接抛错、不写 SubagentStopped，V4 里子代理一直
+      // 显示运行中，停止也无效（07-subagent.md「sync agent 收尾」）。
+      const outputRootDir = await mkdtemp(join(tmpdir(), "zcode-subagent-foreground-artifacts-"));
+      const sessionId = createSessionId(`subagent-foreground-artifacts-${status}`);
+      const agentId = `agent_foreground_artifacts_${status}`;
+      const stopped: unknown[] = [];
+      const warn = vi.fn();
+      try {
+        const port = createExploreSubagentPort({
+          createAgentId: () => agentId,
+          emitParentEvent: async (event) => {
+            if (event.type === SessionEventType.SubagentStopped) stopped.push(event.payload);
+          },
+          logger: { debug() {}, info() {}, warn, error() {} } as unknown as Logger,
+          outputRootDir,
+          runExploreAgent: async (request) => {
+            await request.onSessionReady?.();
+            // output.txt 换成目录：之后的结果文件写不出。
+            const outputFile = join(outputRootDir, sessionId, agentId, "output.txt");
+            await rm(outputFile, { force: true });
+            await mkdir(outputFile, { recursive: true });
+            if (childError) throw childError;
+            return { events: [], response: "Findings.", traceId: `trace_${agentId}` };
+          },
+        });
+
+        await expect(
+          port.run(
+            createSubagentRunRequest({
+              sessionId,
+              turnId: createTurnId(`subagent-foreground-artifacts-${status}-turn`),
+            }),
+          ),
+        ).rejects.toThrow("output.txt");
+        expect(stopped).toEqual([expect.objectContaining({ agentId, status })]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            background: false,
+            event: "subagent.artifacts_failed",
+            status,
+          }),
+        );
+      } finally {
+        await rm(outputRootDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("refuses SendMessage while a stopped background agent is still stopping", async () => {
+    // 回归：停止先提交 killed，child 收到中止后可能还没结束；这时恢复会在同一个
+    // child session 上同时跑两个 runtime。child 结束后同一 agentId 可以正常恢复。
+    const prompts: string[] = [];
+    let releaseFirstRun!: () => void;
+    const port = createExploreSubagentPort({
+      createAgentId: () => "agent_stop_then_send",
+      emitParentEvent: async () => {},
+      enqueueParentTaskNotification: () => {},
+      runExploreAgent: async (request) => {
+        prompts.push(request.prompt);
+        await request.onSessionReady?.();
+        if (prompts.length > 1) {
+          return { events: [], response: "Resumed.", traceId: "trace_stop_then_send" };
+        }
+        await new Promise<void>((resolve) => {
+          releaseFirstRun = resolve;
+        });
+        throw new Error("The stopped run finally ended");
+      },
+    });
+    const sessionId = createSessionId("subagent-stop-then-send");
+    const turnId = createTurnId("subagent-stop-then-send-turn");
+    const continueRequest = {
+      message: "Continue.",
+      parentToolCallId: "call_continue_after_stop",
+      sessionId,
+      to: "agent_stop_then_send",
+      trace: { traceId: "trace_stop_then_send_parent", sessionId, turnId },
+      turnId,
+      workingDirectory: "/tmp/zcode-subagent-auto-background",
+      workspaceRoot: "/tmp/zcode-subagent-auto-background",
+    };
+
+    await port.start?.(createSubagentRunRequest({ sessionId, turnId }));
+    await port.stopTask?.("agent_stop_then_send", { initiator: "model" });
+
+    const refused = await port.sendMessage?.(continueRequest);
+    expect(refused).toMatchObject({ status: "failed" });
+    expect(refused?.error).toContain("its previous run is still stopping");
+    expect(prompts).toHaveLength(1);
+    expect((await port.getTask?.("agent_stop_then_send"))?.status).toBe("killed");
+
+    releaseFirstRun();
+    // 桩抛错、执行 promise reject、port 移除运行记录都只经过微任务，等一个宏任务就全部完成。
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const resumed = await port.sendMessage?.(continueRequest);
+    expect(resumed).toMatchObject({ status: "success", delivery: "resumed_background" });
+    expect((await port.waitForTask?.("agent_stop_then_send"))?.status).toBe("completed");
+    expect(prompts).toEqual(["Run slowly", "Continue."]);
   });
 
   it("queues parent notification before emitting background completion", async () => {
@@ -1550,76 +1942,60 @@ describe("subagent background notifications", () => {
     expect(task?.notified).not.toBe(true);
   });
 
-  it("cancels auto-background timeout when a foreground local agent completes first", async () => {
-    const sessionId = createSessionId("subagent-auto-background-cancelled");
-    const turnId = createTurnId("subagent-auto-background-cancelled-turn");
-    const blockedArtifactWrite = createDeferred<void>();
-    let outputWriteStarted = false;
-    const notifications: string[] = [];
-    const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    vi.resetModules();
-    vi.doMock("node:fs/promises", () => ({
-      ...actualFs,
-      writeFile: vi.fn(async (...args: Parameters<typeof actualFs.writeFile>) => {
-        const [path] = args;
-        if (String(path).endsWith("/output.txt") && !outputWriteStarted) {
-          outputWriteStarted = true;
-          await blockedArtifactWrite.promise;
+  it.each(["completes", "fails"] as const)(
+    "cancels auto-background timeout when a foreground local agent %s first",
+    async (outcome) => {
+      const sessionId = createSessionId("subagent-auto-background-cancelled");
+      const turnId = createTurnId("subagent-auto-background-cancelled-turn");
+      const notifications: string[] = [];
+      // 计时器没取消时会在到期时调用 requestBackground（任务已是终态时返回 false，不改 registry）：只能看有没有调用。
+      // 计时器只用假时间推进：run 结束后才拨过到期时间，结果不随机器快慢变化。文件读写仍是真实 IO。
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const registry = new InMemoryRuntimeTaskRegistry();
+        const requestBackground = vi.spyOn(registry, "requestBackground");
+        const port = createExploreSubagentPort({
+          autoBackgroundMs: 20,
+          createAgentId: () => "agent_auto_background_cancelled",
+          emitParentEvent: async () => {},
+          enqueueParentTaskNotification: ({ text }) => {
+            notifications.push(text);
+          },
+          runtimeTaskRegistry: registry,
+          runExploreAgent: async (request) => {
+            await request.onSessionReady?.();
+            if (outcome === "fails") throw new Error("provider overloaded");
+            return {
+              events: [],
+              response: "foreground child beat timeout",
+              traceId: "trace_subagent_auto_background_cancelled",
+            };
+          },
+        });
+
+        const running = port.run(createSubagentRunRequest({ sessionId, turnId }));
+        if (outcome === "completes") {
+          expect(await running).toMatchObject({
+            status: "completed",
+            agentId: "agent_auto_background_cancelled",
+          });
+        } else {
+          await expect(running).rejects.toThrow();
         }
-        return actualFs.writeFile(...args);
-      }),
-    }));
+        await vi.advanceTimersByTimeAsync(20);
 
-    try {
-      const { createExploreSubagentPort: createPortWithBlockedArtifactWrite } =
-        await import("../src/subagent/runner.js");
-      const port = createPortWithBlockedArtifactWrite({
-        autoBackgroundMs: 1,
-        createAgentId: () => "agent_auto_background_cancelled",
-        emitParentEvent: async () => {},
-        enqueueParentTaskNotification: ({ text }) => {
-          notifications.push(text);
-        },
-        runExploreAgent: async (request) => {
-          await request.onSessionReady?.();
-          return {
-            events: [],
-            response: "foreground child beat timeout",
-            traceId: "trace_subagent_auto_background_cancelled",
-          };
-        },
-      });
-
-      const outputPromise = port.run(createSubagentRunRequest({ sessionId, turnId }));
-      await waitForCondition(() => outputWriteStarted);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      const taskWhileArtifactWriteIsPending = await port.getTask?.(
-        "agent_auto_background_cancelled",
-      );
-      blockedArtifactWrite.resolve();
-
-      const output = await outputPromise;
-      expect(output).toMatchObject({
-        status: "completed",
-        agentId: "agent_auto_background_cancelled",
-      });
-      expect(taskWhileArtifactWriteIsPending).toMatchObject({
-        status: "running",
-        isBackgrounded: false,
-      });
-
-      const task = await port.getTask?.("agent_auto_background_cancelled");
-      expect(task).toMatchObject({
-        status: "completed",
-        isBackgrounded: false,
-      });
-      expect(notifications).toEqual([]);
-    } finally {
-      blockedArtifactWrite.resolve();
-      vi.doUnmock("node:fs/promises");
-      vi.resetModules();
-    }
-  });
+        expect(requestBackground).not.toHaveBeenCalled();
+        expect(await port.getTask?.("agent_auto_background_cancelled")).toMatchObject({
+          status: outcome === "completes" ? "completed" : "failed",
+          isBackgrounded: false,
+        });
+        expect(notifications).toEqual([]);
+        await port.close?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps foreground local agents inline when auto-background timeout is not configured", async () => {
     const sessionId = createSessionId("subagent-no-auto-background");
@@ -1766,6 +2142,90 @@ describe("subagent background notifications", () => {
     ).rejects.toThrow("Idle-time tasks do not support background agents");
     expect(await port.getTask?.("agent_profile_background_turn_execution_model")).toBeUndefined();
   });
+
+  it("starts an always-background launch in the background without a background request", async () => {
+    const gate = createDeferred<void>();
+    const port = createExploreSubagentPort({
+      createAgentId: () => "agent_always_background",
+      emitParentEvent: async () => {},
+      runExploreAgent: async (request) => {
+        await request.onSessionReady?.();
+        await gate.promise;
+        return { events: [], response: "done", traceId: "trace_always_background" };
+      },
+    });
+    try {
+      const output = await port.launch({
+        ...createSubagentRunRequest({
+          sessionId: createSessionId("subagent-always-background"),
+          turnId: createTurnId("subagent-always-background-turn"),
+        }),
+        alwaysBackground: true,
+        runInBackground: false,
+      });
+      expect(output.status).toBe("async_launched");
+      expect((await port.getTask?.("agent_always_background"))?.isBackgrounded).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  // Agent 总在后台时每个调用都“请求后台”。禁止后台的执行若沿用上面两条的报错，每个 Agent 调用都会失败，
+  // 所以总在后台时改为前台运行，不报错（07-subagent.md「ZCode 当前实现」）。
+  it.each([
+    ["the default agent", undefined],
+    ["a profile that asks for background", "Background Reviewer"],
+  ])(
+    "runs %s in the foreground when an always-background launch forbids background",
+    async (_label, agentType) => {
+      const modelOverride = {
+        selection: { providerId: "account:zai-offpeak-idle-plan", modelId: "GLM-5.2" },
+        background: "deny" as const,
+      };
+      const calls: unknown[] = [];
+      const port = createExploreSubagentPort({
+        createAgentId: () => "agent_always_background_denied",
+        emitParentEvent: async () => {},
+        profiles: [
+          {
+            background: true,
+            description: "Background reviewer",
+            name: "Background Reviewer",
+            source: "user",
+            systemPrompt: "Review in background.",
+            tools: ["Read"],
+          },
+        ],
+        runExploreAgent: async (request, options) => {
+          calls.push(options);
+          await request.onSessionReady?.();
+          return {
+            events: [],
+            response: "foreground report",
+            traceId: "trace_always_background_denied",
+          };
+        },
+      });
+
+      const output = await port.launch(
+        {
+          ...createSubagentRunRequest({
+            sessionId: createSessionId("subagent-always-background-denied"),
+            turnId: createTurnId("subagent-always-background-denied-turn"),
+          }),
+          ...(agentType ? { agentType } : {}),
+          alwaysBackground: true,
+        },
+        { signal: new AbortController().signal, modelOverride },
+      );
+
+      expect(output).toMatchObject({
+        status: "completed",
+        agentId: "agent_always_background_denied",
+      });
+      expect(calls).toEqual([expect.objectContaining({ modelOverride })]);
+    },
+  );
 });
 
 function createDeferred<T>(): {
@@ -1893,6 +2353,15 @@ function createSubagentRunRequest(input: {
     workingDirectory: "/tmp/zcode-subagent-auto-background",
     workspaceRoot: "/tmp/zcode-subagent-auto-background",
   };
+}
+
+// 子代理自己主循环的一个模型 step（querySource: "subagent"），runner 从这类事件取部分报告。
+function subagentModelStep(sessionId: SessionId, text: string) {
+  return createSessionEvent(SessionEventType.ModelComplete, sessionId, {
+    content: text,
+    querySource: "subagent",
+    toolCallCount: 1,
+  });
 }
 
 class RecordingSessionStore {

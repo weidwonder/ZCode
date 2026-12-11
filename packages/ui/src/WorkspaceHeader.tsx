@@ -1,3 +1,4 @@
+import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import type {
   ZCodeProvider,
   ZCodeTaskMeta,
@@ -83,6 +84,7 @@ export function WorkspaceHeader({
   isTerminalOpen,
   isSidePaneOpen,
   onRefreshGit,
+  onOpenCodeViewer,
   onToggleTerminal,
   onToggleSidePane,
   toggleSidePaneShortcutLabel,
@@ -131,6 +133,7 @@ export function WorkspaceHeader({
   isTerminalOpen: boolean;
   isSidePaneOpen: boolean;
   onRefreshGit: () => void;
+  onOpenCodeViewer?: (source: CodeViewerSource) => void;
   onToggleTerminal: () => void;
   onToggleBrowser: () => void;
   onToggleSidePane: () => void;
@@ -175,9 +178,8 @@ export function WorkspaceHeader({
       ) : null}
       <div
         className={cn(
-          // 大会话 resize trace 显示 titlebar padding 动画层会触发 scrollbar-color 非合成动画；
-          // 明确限定 transition-property 为 padding，避免 duration-300 退回默认 all。
-          "flex h-12 flex-1 min-w-0 items-center justify-between gap-2 overflow-hidden p-2 [app-region:drag] transition-[padding] duration-300",
+          // 运行时记录确认侧栏切换后的 padding 动画仍逐帧触发布局；预留空间与侧栏同时到位。
+          "flex h-12 flex-1 min-w-0 items-center justify-between gap-2 overflow-hidden p-2 [app-region:drag]",
           // 旧 caption 菜单移除后不能继续清零右边距，否则终端按钮会贴住面板边框。
           headerWindowControlsPaddingClass,
         )}
@@ -220,6 +222,7 @@ export function WorkspaceHeader({
             reloadSessionDisabled={reloadSessionDisabled}
             reloadSessionPending={reloadSessionPending}
             onRefreshGit={onRefreshGit}
+            onOpenCodeViewer={onOpenCodeViewer}
           />
         ) : (
           <div className="min-w-0 flex-1" aria-hidden="true" />

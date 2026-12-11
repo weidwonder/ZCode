@@ -113,6 +113,12 @@ the call: name the model and the provider, say what it would save, and go with t
 Their yes is the request; write it as the full `providerId/modelId` (a bare name never
 crosses providers).
 
+**Search budget.** By default each ask may make 128 `WebSearch` calls; past that, `WebSearch`
+refuses and the subagent finishes from what it has. When you anticipate an ask needing more
+searches, which should be rare, set a larger number: `agent("scout", { budget: { webSearch: 512 } })`
+(an integer literal, at most 1024). A result that says its search was cut short means the
+budget was hit: tell the user, and amend with a larger budget if they want more.
+
 **Where each item goes next.** A run with more than one stage is a pipeline: an item leaves
 its stage as soon as it is done, and the next stage takes it while the rest are still being
 worked on. Decide this at every hand-off when you lay out the topology, and let a stage wait
@@ -230,7 +236,9 @@ if (check.exitCode !== 0) feedback = check.stderr;
 
 A nonzero exit code is a **value**, not an exception: read `exitCode` and carry `stderr`
 forward as the next round's feedback, with no `catch`; rejections are for the world failing
-to answer (spawn failure, timeout, output over the cap). The command name must be a
+to answer (spawn failure, timeout, output over the cap). A test suite can print more than the
+16 MiB cap: a gate that reads only `exitCode` passes `{ output: "discard" }`, and a gate that
+hands the failure on passes `{ output: { tail: 16_384 } }`. The command name must be a
 compile-time string literal, because the user approves the script's command set at
 confirmation: interpolate paths, flags and round numbers into the **args array**, never into
 the command. Open-ended editing belongs to a subagent; `world.run` is for checks your
@@ -550,6 +558,12 @@ twelfth task keeps eleven tasks' worth of work. Report each finding the moment i
 after its confirmation, with its status — rather than accumulating an array to return at the
 end: the array is what you lose. Items are recorded, so a resumed run never shows one twice.
 
+**Stamp what outlives the run with `run.id`.** A ledger line, a file the script writes for a
+later run, a report item someone will trace back: put `run.id` in it, so the record names the
+run that produced it (`run.resumedFrom` names the run an amendment revised). Keep both out of
+ask text, personas and `files`/`world` arguments. Those are cache keys, and an amendment mints
+a new id, so an ask that quotes it misses the cache and runs again.
+
 **Deliver a report.** The script's final `return` is the handoff the main agent presents,
 in the order below; what the user themselves keep is the artifact of the next section.
 Return this shape (copy the interfaces; they compile as-is) rather than a bare array:
@@ -759,9 +773,10 @@ reported item. Do other work, unless the user asked you to wait.
 
 When you genuinely need to look at a run:
 
-- `TaskOutput` blocks until a run *this session started* finishes: the waiting tool.
-- `GetWorkflowRun` is an instant snapshot; use it when you must not block, or for a run
-  another session owns, which `TaskOutput` cannot see.
+- To wait for a run *this session started*, end your turn: its completion notification wakes
+  you.
+- `GetWorkflowRun` is an instant snapshot; it never waits, and it also reads a run another
+  session owns, whose notification never comes here.
 - `ListWorkflowRuns` enumerates the project's runs, including other sessions'.
 
 Read the terminal state precisely. A run ends in exactly one of three states:
@@ -1131,6 +1146,8 @@ declare interface AgentPersona {
   system?: string;
   /** Model id literal or ModelRef; omitted = the run's subagent model. */
   model?: ModelRef | string;
+  /** WebSearch calls per ask (integer literal, at most 1024); omitted = 128. */
+  budget?: { webSearch?: number };
 }
 
 /**
@@ -1162,6 +1179,12 @@ declare function agent(name?: string, persona?: string | AgentPersona): Agent;
  * typeof guard).
  */
 declare const args: Readonly<Record<string, unknown>>;
+
+/**
+ * This run's id, and the run it amends. ResumeWorkflowRun keeps both; AmendWorkflow mints a
+ * new id. Keep them out of ask text, personas and world arguments: those are cache keys.
+ */
+declare const run: { readonly id: string; readonly resumedFrom?: string };
 
 /** Emit a progress message to the user. */
 declare function log(message: string): void;
@@ -1359,9 +1382,8 @@ declare const git: {
 declare interface WorldRunResult {
   /** The process exit code. Nonzero is a normal, returned outcome — branch on it. */
   exitCode: number;
-  /** Captured stdout (UTF-8). Capped at 256KB; over the cap the call rejects. */
+  /** Captured output (UTF-8), shaped by opts.output. */
   stdout: string;
-  /** Captured stderr (UTF-8). Same cap and rejection semantics as stdout. */
   stderr: string;
 }
 
@@ -1373,9 +1395,11 @@ declare interface WorldRunResult {
  * literal, shown to the user at confirmation. Fixed argv, never a shell: no pipes,
  * redirection or expansion. cwd is the workspace. Node builtins are reachable as
  * world.run("node", ["-e", code]).
+ * opts.output (both streams): "full" (default) rejects over 16 MiB; "discard" is "";
+ * { tail: n } keeps the last n bytes, n <= 16777216 (16 MiB). Neither bounds what the process prints.
  */
 declare const world: {
-  run(cmd: string, args?: string[], opts?: { timeoutMs?: number }): Promise<WorldRunResult>;
+  run(cmd: string, args?: string[], opts?: { timeoutMs?: number; output?: "full" | "discard" | { tail: number } }): Promise<WorldRunResult>;
 };
 
 /**
@@ -1515,9 +1539,9 @@ and call again with `path`.
 it is running. A run the user stopped, or a run another session started, asks the user
 first, and so does an amendment that would put subagents on a provider neither the session
 nor the run used (a model you name under another provider, in `subagent_model` or in the
-script): that choice is the user's, and the window is where they make it. The result names the run that was superseded (if one was stopped) and the new run's
+script): that choice is the user's, and the window is where they make it. Another session's run that is still running cannot be amended or filled from here: the call is refused, and only that session can act on it. The result names the run that was superseded (if one was stopped) and the new run's
 id. The superseded run sends no notification of its own; the new run notifies when it
-settles. Do not wait for it or poll it with `TaskOutput`.
+settles. Do not wait for it or poll it.
 
 ### 16.5 `SaveWorkflow`
 
@@ -1572,8 +1596,8 @@ fixed logic of a script or of a hole's body; it is not for orchestration.
   metadata handling.
 - `timeoutMs`: the wall clock for the whole snippet in milliseconds; default 60000, at most
   600000.
-- The snippet facade is the `args`, `log`, `files`/`git`, `world.run`, `channel` and `future`
-  parts of the block in §16.2; `agent()`, `report()`, `artifact.*`, `hole()` and the `phase`
+- The snippet facade is the `args`, `run`, `log`, `files`/`git`, `world.run`, `channel` and
+  `future` parts of the block in §16.2 (a snippet's `run.id` is a throwaway `dwfeval-…` id); `agent()`, `report()`, `artifact.*`, `hole()` and the `phase`
   marker are the only absentees — they do not exist here and
   fail typechecking. The language rules are a script's: plain interfaces, top-level `await`, a
   final `return <value>`. The returned value is serialized into the result, so return a

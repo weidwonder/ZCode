@@ -1,3 +1,6 @@
+import * as turnFileChanges from "../src/runtime/helpers/turn-file-changes.js";
+import { restoreWorkspaceCheckpointEntries } from "../src/runtime/methods/workspace-checkpoint-persistence.js";
+import { applyPatchToolEntry } from "../src/tool/handlers/apply-patch.js";
 import { withoutAgentListingMessages } from "./test-agent-listing.js";
 import { describe, expect, it, vi } from "vitest";
 import { createTestModelSelection } from "./test-model-selection.js";
@@ -14,6 +17,7 @@ import {
   createTurnId,
   GOAL_COMPLETION_VERIFICATION_QUERY_SOURCE,
   HookEventName,
+  markUnparsedToolInput,
   ModelTransportKind,
   SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
   SessionEventType,
@@ -51,14 +55,17 @@ import type {
   UpdateSessionInput,
 } from "@zcode/contracts";
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
-import { MessageHistoryImpl } from "../src/agent/message-history.js";
+import { MessageHistoryImpl, type RuntimeMessageEntry } from "../src/agent/message-history.js";
 import { hydrateMessageHistoryFromSession } from "../src/agent/session-history-hydrator.js";
+import { buildProviderRequestMessages } from "../src/runtime/helpers/provider-request-messages.js";
+import { buildSilentTurnReminderBody } from "../src/runtime/helpers/runtime-reminders.js";
 import { DEFAULT_MODEL_REQUEST_MEDIA_BUDGET_BYTES } from "../src/runtime/helpers/media-budget.js";
 import { MAX_TURN_STEER_INPUT_BYTES } from "../src/runtime/helpers/steering.js";
 import { projectIdFromDirectory } from "../src/runtime/helpers/project.js";
 import { InMemoryRuntimeTaskRegistry } from "../src/runtime-task/registry.js";
 import { createToolRegistry } from "../src/tool/registry.js";
 import { BackgroundTaskTracker } from "../src/tool/executor/background-tasks.js";
+import { formatReadBatchNotice } from "../src/tool/handlers/read-text.js";
 import type { ToolExecutionContext } from "../src/tool/types.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
 import { START_PLAN_BUSY_AUTO_RETRY_EXHAUSTED_MESSAGE } from "../src/runtime/methods/streaming-recovery.js";
@@ -1071,6 +1078,7 @@ describe("AgentRuntime tool loop", () => {
     const startedAt = new Date(0);
     const completedAt = new Date(1);
     const backgroundCanFinish = deferred();
+    const cancelled: string[] = [];
     let childModelCallCount = 0;
     let childSessionId: SessionId | undefined;
 
@@ -1097,11 +1105,18 @@ describe("AgentRuntime tool loop", () => {
           outputPath: "/tmp/child-default-bash.log",
         };
       },
+      // 运行结束时开始关闭 child runtime（07-subagent.md「子代理自己的后台工作」），关闭会停止还在跑的后台 Bash：
+      // 取消让等待结束。
+      async cancelBackgroundTask(taskId) {
+        cancelled.push(taskId);
+        backgroundCanFinish.resolve();
+        return { taskId, status: "cancelled", startedAt, completedAt };
+      },
       async waitForBackgroundTask(taskId) {
         await backgroundCanFinish.promise;
         return {
           taskId,
-          status: "completed",
+          status: cancelled.includes(taskId) ? "cancelled" : "completed",
           startedAt,
           completedAt,
           outputPath: "/tmp/child-default-bash.log",
@@ -1186,12 +1201,14 @@ describe("AgentRuntime tool loop", () => {
       status: "completed",
     });
 
-    backgroundCanFinish.resolve();
+    // 结果不等 child runtime 关闭（07-subagent.md「子代理自己的后台工作」）：关闭随后停止后台 Bash、写下它的终态
+    // 事件；之后不再唤起 child 模型。
     await waitForCondition(async () => {
-      if (!childSessionId) return false;
-      const events = await eventStore.getEvents(childSessionId);
+      if (cancelled.length === 0) return false;
+      const events = await eventStore.getEvents(childSessionId!);
       return events.some((event) => event.type === SessionEventType.BackgroundTaskCompleted);
     });
+    expect(cancelled).toEqual(["child_default_bash_bg"]);
     await delay(20);
 
     expect(childModelCallCount).toBe(2);
@@ -5215,6 +5232,161 @@ describe("AgentRuntime tool loop", () => {
     expect(pauseReminderIndex).toBeGreaterThan(Math.max(...toolResultIndexes));
   });
 
+  it("keeps the Read truncation notice when Stop interrupts the checkpoint, live and after resume", async () => {
+    const sessionId = createSessionId("runtime-read-notice-during-tool-checkpoint");
+    const workingDirectory = "/tmp/zcode-read-notice-checkpoint";
+    const sessionStore = new RecordingSessionStore();
+    const eventStore = createTestSessionEventStore();
+    const checkpointStarted = deferred();
+    const artifactStore: ToolArtifactStorePort = {
+      async writeToolResultArtifact(_request, options) {
+        checkpointStarted.resolve();
+        await waitForAbort(options?.signal);
+        throw options?.signal?.reason ?? new Error("checkpoint cancelled");
+      },
+      async readToolResultArtifact(request) {
+        throw new Error(`unexpected artifact read: ${request.uri}`);
+      },
+    };
+    const notice = `[Truncated: PARTIAL view — ${workingDirectory}/big.txt: showing lines 1-1 of 99 total (30000 tokens, cap 25000). Do NOT answer from this page alone if the answer may be further in the file.]`;
+    const registry = createToolRegistry();
+    registry.register({
+      inputSchema: {},
+      metadata: {
+        concurrentSafe: true,
+        destructive: false,
+        name: "CheckpointMutation",
+        needsApproval: false,
+        readOnly: false,
+        riskLevel: "medium",
+        sideEffectScope: "workspace",
+      },
+      handler: async () => ({
+        content: "export const value = 2;\n",
+        filePath: `${workingDirectory}/src/checkpoint.ts`,
+        originalFile: "export const value = 1;\n",
+        structuredPatch: [
+          {
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: ["-export const value = 1;", "+export const value = 2;"],
+          },
+        ],
+        type: "update",
+      }),
+    });
+    registry.register({
+      inputSchema: {},
+      metadata: {
+        concurrentSafe: true,
+        destructive: false,
+        name: "PartialRead",
+        needsApproval: false,
+        readOnly: true,
+        riskLevel: "low",
+        sideEffectScope: "none",
+      },
+      // 与 Read 相同：工具自己声明批次提示，结算不按输出形状识别。
+      formatBatchNotice: formatReadBatchNotice,
+      handler: async () => ({
+        type: "text",
+        filePath: `${workingDirectory}/big.txt`,
+        content: "first line",
+        numLines: 1,
+        startLine: 1,
+        totalLines: 99,
+        truncated: true,
+        truncatedByTokenCap: true,
+        partialViewNotice: notice,
+      }),
+    });
+    const createRuntime = (requests: any[][]) => {
+      let modelCallCount = 0;
+      return createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory },
+        {
+          artifactStore,
+          eventStore,
+          modelFactory: createTestModelFactory({
+            async generateText(request: any) {
+              requests.push(withoutAgentListingMessages(request.messages));
+              modelCallCount += 1;
+              if (modelCallCount === 1 && requests === liveRequests) {
+                return {
+                  finishReason: "tool-calls",
+                  providerMetadata: undefined,
+                  text: "",
+                  toolCalls: [
+                    { id: "checkpoint-mutation", name: "CheckpointMutation", input: {} },
+                    { id: "partial-read", name: "PartialRead", input: {} },
+                  ],
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                };
+              }
+              return {
+                finishReason: "stop",
+                providerMetadata: undefined,
+                text: "next request completed",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          } as never),
+          sessionStore,
+          toolRegistry: registry,
+        },
+      );
+    };
+    const liveRequests: any[][] = [];
+    const runtime = createRuntime(liveRequests);
+    const abortController = new AbortController();
+    const pendingTurn = runtime.executeTurn("read and edit", undefined, {
+      abortSignal: abortController.signal,
+    });
+    await checkpointStarted.promise;
+    abortController.abort(new Error("stop during checkpoint creation"));
+    await expect(pendingTurn).rejects.toMatchObject({ type: CoreErrorType.TurnCancelled });
+
+    // Stop 打断 checkpoint 时截断提示也要写入，顺序是 结果 → 提示 → 中断标记；
+    // 否则 tool result 已在历史里，模型之后只看到被截断的正文。
+    const persistedOrder = (await sessionStore.messages({ sessionID: sessionId }))
+      .flatMap((message) => message.parts)
+      .flatMap((part) => {
+        if (part.type === "tool" && part.state.status === "completed")
+          return [`tool:${part.callID}`];
+        const source = part.type === "text" ? part.metadata?.runtimeMessage?.source : undefined;
+        return source === "read_truncation_notice" || source === "interrupt_marker" ? [source] : [];
+      });
+    expect(persistedOrder).toEqual([
+      "tool:checkpoint-mutation",
+      "tool:partial-read",
+      "read_truncation_notice",
+      "interrupt_marker",
+    ]);
+    const expectNoticeBetweenResultAndMarker = (messages: any[]) => {
+      const text = providerMessagesToText(messages);
+      const resultIndex = text.indexOf("first line");
+      const noticeIndex = text.indexOf(notice);
+      expect(resultIndex).toBeGreaterThanOrEqual(0);
+      expect(noticeIndex).toBeGreaterThan(resultIndex);
+      // checkpoint 被取消也属于工具阶段停止，标记用工具阶段的文字。
+      expect(text.indexOf("[Request interrupted by user for tool use]")).toBeGreaterThan(
+        noticeIndex,
+      );
+    };
+
+    await runtime.executeTurn("next query after checkpoint stop");
+    expectNoticeBetweenResultAndMarker(liveRequests[1]!);
+
+    const coldRequests: any[][] = [];
+    const cold = createRuntime(coldRequests);
+    await cold.resumeFromStore();
+    await cold.executeTurn("after resume");
+    expectNoticeBetweenResultAndMarker(coldRequests[0]!);
+  });
+
   it("materializes a late active-turn goal pause before the terminal event", async () => {
     const sessionId = createSessionId("runtime-goal-pause-during-terminal-persistence");
     const persistenceOrder: string[] = [];
@@ -5540,6 +5712,215 @@ describe("AgentRuntime tool loop", () => {
     expect(requestText).not.toContain(objective);
   });
 
+  // 静默提醒按时间判定：每次模型响应耗时 stepMs，每次工具执行耗时 1 秒（只伪造 Date，持久化与 runtime
+  // 读同一个时钟）。21 秒一步时，每 3 步满 60 秒发一次，不设上限；响应很快时不发。
+  it.each([
+    { mcs: false, taskType: undefined, stepMs: 20_000 },
+    { mcs: true, taskType: undefined, stepMs: 20_000 },
+    { mcs: true, taskType: "subagent_child" as const, stepMs: 20_000 },
+    { mcs: true, taskType: undefined, stepMs: 50 },
+  ])(
+    "collects and restores timed silent reminders only for main continuations %j",
+    async ({ mcs, taskType, stepMs }) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-15T00:00:00.000Z") });
+      try {
+        const toolMs = stepMs < 20_000 ? 0 : 1_000;
+        const sessionId = createSessionId("runtime-silent-reminder");
+        const sessionStore = new RecordingSessionStore();
+        const registry = createToolRegistry();
+        registry.register({
+          inputSchema: {},
+          metadata: {
+            name: "Inspect",
+            concurrentSafe: true,
+            destructive: false,
+            needsApproval: false,
+            readOnly: true,
+            riskLevel: "low",
+            sideEffectScope: "none",
+          },
+          handler: async () => {
+            vi.setSystemTime(Date.now() + toolMs);
+            return "inspection result";
+          },
+        });
+        const requests: any[][] = [];
+        const runtime = createTestAgentRuntime(
+          sessionId,
+          {
+            mode: "yolo",
+            taskType,
+            maxTurns: 30,
+            workingDirectory: "/tmp/silent-reminder-test",
+          },
+          {
+            eventStore: createTestSessionEventStore(),
+            sessionStore,
+            toolRegistry: registry,
+            modelFactory: createTestModelFactory({
+              properties: { supportsMidConversationSystem: mcs },
+              async generateText(request) {
+                requests.push(request.messages);
+                vi.setSystemTime(Date.now() + stepMs);
+                const step = requests.length;
+                return {
+                  finishReason: step <= 20 ? "tool-calls" : "stop",
+                  text: step <= 20 ? "" : "Finished inspection.",
+                  toolCalls:
+                    step <= 20 ? [{ id: `inspect-${step}`, name: "Inspect", input: { step } }] : [],
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                };
+              },
+            }),
+          },
+        );
+        await runtime.executeTurn("Inspect the code");
+        expect(requests).toHaveLength(21);
+        const marker = "The user hasn't heard from you in a while.";
+        const expected = taskType || stepMs < 20_000 ? 0 : 6;
+        const reminderCounts = requests.map(
+          (messages) => providerMessagesToText(messages).split(marker).length - 1,
+        );
+        expect(reminderCounts).toEqual(
+          Array.from({ length: 21 }, (_, index) => (expected ? Math.floor(index / 3) : 0)),
+        );
+        // 静默提醒在 MCS 开启时投影为 system 消息。
+        expect(
+          requests
+            .flat()
+            .filter((message) => message.role === "system")
+            .some((message) => providerContentToText(message.content).includes(marker)),
+        ).toBe(mcs && expected > 0);
+        const persisted = await sessionStore.messages({ sessionID: sessionId });
+        const notices = persisted.filter((message) =>
+          message.parts.some(
+            (part) =>
+              part.type === "text" &&
+              part.metadata?.runtimeMessage?.source === "silent_turn_reminder",
+          ),
+        );
+        expect(notices).toHaveLength(expected);
+        expect(
+          notices.every((message) =>
+            message.parts.every(
+              (part) =>
+                part.type === "text" && part.synthetic && !part.text.includes("<system-reminder>"),
+            ),
+          ),
+        ).toBe(true);
+
+        // 冷恢复：条目时间从持久化行带回。提醒与用户输入与 live 相同；带工具调用的响应 live 在工具执行前
+        // 记时间，行的 time.completed 在工具结算后写，恢复后晚一个工具批次（meta-user-context.md「Entry time」）。
+        // 这是已知差异，见 docs/issues/silent-reminder-entry-time/01-tool-call-response-time-after-cold-resume.md；
+        // 修复后改成冷恢复等于 live。
+        const live: RuntimeMessageEntry[] = (runtime as any).messageHistory.toRuntimeEntries();
+        const restored = new MessageHistoryImpl();
+        await hydrateMessageHistoryFromSession({ history: restored, messages: persisted });
+        const restoredEntries = restored.toRuntimeEntries();
+        const reminderTimes = (entries: readonly RuntimeMessageEntry[]) =>
+          entries
+            .filter((entry) => entry.metadata?.source === "silent_turn_reminder")
+            .map((entry) => entry.time);
+        expect(reminderTimes(restoredEntries)).toEqual(reminderTimes(live));
+        expect(reminderTimes(live)).toEqual(notices.map((message) => message.info.time.created));
+        const conversation = (entries: readonly RuntimeMessageEntry[]) =>
+          entries.filter(
+            (entry) =>
+              entry.kind !== "attachment" &&
+              (entry.message.role === "assistant" || entry.metadata?.source === "real_user"),
+          );
+        expect(conversation(restoredEntries).map((entry) => entry.time)).toEqual(
+          conversation(live).map((entry) =>
+            entry.kind !== "attachment" && entry.message.toolCalls?.length
+              ? entry.time! + toolMs
+              : entry.time,
+          ),
+        );
+        expect(conversation(live).every((entry) => typeof entry.time === "number")).toBe(true);
+        // 去掉最后一条可见回复，模拟停在静默段中途时冷恢复。
+        const stretch = (entries: RuntimeMessageEntry[]) =>
+          entries.slice(
+            0,
+            entries.findLastIndex(
+              (entry) => entry.kind !== "attachment" && entry.message.role === "assistant",
+            ),
+          );
+        for (const later of [0, 30_000, 60_000, 120_000]) {
+          const now = Date.now() + later;
+          expect(buildSilentTurnReminderBody(stretch(restoredEntries), now)).toBe(
+            buildSilentTurnReminderBody(stretch(live), now),
+          );
+        }
+
+        await runtime.executeTurn("New user request");
+        expect(providerMessagesToText(requests.at(-1)!).split(marker).length - 1).toBe(expected);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // 不带展示标记的 Guide 按用户输入入史，是静默段的锚点；请求条目里的这一份也要带时间。
+  it("times the silent reminder from a guide drained mid-turn", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-15T00:00:00.000Z") });
+    try {
+      const sessionId = createSessionId("runtime-silent-reminder-guide");
+      const sessionStore = new RecordingSessionStore();
+      const registry = createToolRegistry();
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          name: "Inspect",
+          concurrentSafe: true,
+          destructive: false,
+          needsApproval: false,
+          readOnly: true,
+          riskLevel: "low",
+          sideEffectScope: "none",
+        },
+        handler: async () => "inspection result",
+      });
+      const requests: any[][] = [];
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", maxTurns: 30, workingDirectory: "/tmp/silent-reminder-guide-test" },
+        {
+          eventStore: createTestSessionEventStore(),
+          sessionStore,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            async generateText(request) {
+              requests.push(request.messages);
+              const step = requests.length;
+              if (step === 1)
+                await runtime.steerTurn({
+                  expectedTurnId: runtime.getActiveTurnInfo()?.turnId,
+                  input: "GUIDE_SILENT_ANCHOR",
+                  delivery: "guide",
+                });
+              vi.setSystemTime(Date.now() + 25_000);
+              return {
+                finishReason: step <= 6 ? "tool-calls" : "stop",
+                text: step <= 6 ? "" : "Finished inspection.",
+                toolCalls:
+                  step <= 6 ? [{ id: `inspect-${step}`, name: "Inspect", input: { step } }] : [],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          }),
+        },
+      );
+      await runtime.executeTurn("Inspect the code");
+      // Guide 在第 2 个请求前取出（25 秒）；第 5 个请求距它 75 秒，前面有 3 次静默响应。
+      const marker = "The user hasn't heard from you in a while.";
+      expect(
+        requests.map((messages) => providerMessagesToText(messages).split(marker).length - 1),
+      ).toEqual([0, 0, 0, 0, 1, 1, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not inject todo reminders before the cadence threshold", async () => {
     const sessionId = createSessionId("runtime-todo-current-turn-context");
     const eventStore = createTestSessionEventStore();
@@ -5724,7 +6105,7 @@ describe("AgentRuntime tool loop", () => {
     expect(persistedTodoReminders).toHaveLength(0);
   });
 
-  it("keeps output style reminders in runtime history without persisting them", async () => {
+  it("persists output style reminders like other input attachments", async () => {
     const sessionId = createSessionId("runtime-output-style-in-memory-history");
     const eventStore = createTestSessionEventStore();
     const sessionStore = new RecordingSessionStore();
@@ -5770,10 +6151,11 @@ describe("AgentRuntime tool loop", () => {
 
     expect(firstRequestText.match(/Learning output style is active/g)).toHaveLength(1);
     expect(secondRequestText.match(/Learning output style is active/g)).toHaveLength(2);
-    expect(persistedTexts).not.toContain("Learning output style is active");
+    // output_style 与其他输入附件一样写入历史，resume 后前缀不变。
+    expect(persistedTexts.match(/Learning output style is active/g)).toHaveLength(2);
   });
 
-  it("does not duplicate output style reminders across model requests in the same turn", async () => {
+  it("repeats the output style reminder on every input attachment run in a turn", async () => {
     const sessionId = createSessionId("runtime-output-style-single-per-turn");
     const eventStore = createTestSessionEventStore();
     const registry = createToolRegistry();
@@ -5832,7 +6214,8 @@ describe("AgentRuntime tool loop", () => {
     await runtime.executeTurn("read marker with style");
 
     const secondRequestText = providerMessagesToText(requests[1]!);
-    expect(secondRequestText.match(/Learning output style is active/g)).toHaveLength(1);
+    // 每次附件收集都产出 output_style，不去重；工具批次后的请求因此有两条。
+    expect(secondRequestText.match(/Learning output style is active/g)).toHaveLength(2);
   });
 
   it("uses hydrated todo reminder metadata to avoid duplicate cadence reminders after resume", async () => {
@@ -5992,7 +6375,13 @@ describe("AgentRuntime tool loop", () => {
       (message: any) => message.role === "user",
     );
     const verifierLastMessage = requests[1]?.messages.at(-1);
-    expect(verifierUserMessages).toHaveLength(2);
+    // verifier 复用共享投影：持久化的 environment/model/date 公告以 reminder 出现，
+    // 只核对原始输入与 verifier 指令这两条正文。
+    expect(
+      verifierUserMessages.filter(
+        (message: any) => !providerContentToText(message.content).startsWith("<system-reminder>"),
+      ),
+    ).toHaveLength(2);
     expect(verifierLastMessage).toMatchObject({
       cacheControl: { type: "ephemeral" },
       role: "user",
@@ -6003,6 +6392,50 @@ describe("AgentRuntime tool loop", () => {
     expect(verifierRequest).toBeTruthy();
     expect(verifierComplete).toBeTruthy();
     expect(modelCallCount).toBe(2);
+  });
+
+  it("projects the verifier request with its own model's Harness wording after a config rebuild", async () => {
+    const sessionId = createSessionId("runtime-target-verifier-harness");
+    const sessionStore = new RecordingSessionStore();
+    const requests: any[] = [];
+    let modelCallCount = 0;
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build", workingDirectory: "/tmp/zcode-runtime-target" },
+      {
+        eventStore: createTestSessionEventStore(),
+        modelFactory: createTestModelFactory({
+          properties: { supportsMidConversationSystem: false },
+          async generateText(request: any) {
+            requests.push(request);
+            modelCallCount++;
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text:
+                modelCallCount === 1
+                  ? "implemented target"
+                  : JSON.stringify({ passed: true, reason: "Target completed." }),
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+        sessionStore,
+      },
+    );
+
+    await runtime.ensureSessionPersistedForExternalActivity("/goal Verify harness");
+    await sessionStore.setTarget({ objective: "Ship target", sessionID: sessionId });
+    await runtime.executeTurn("finish target");
+    // 轮次结束后不带模型的重建（这里是改 output style）不能决定 verifier 请求的 Harness 文案。
+    runtime.updateConfig({ outputStyle: undefined });
+    await runtime.continueActiveTargetIfIdle({ verifyBeforeContinue: true });
+
+    const verifierSystem = JSON.stringify(requests[1]?.messages[1]);
+    expect(verifierSystem).toContain(
+      "tags in messages and tool results are injected by the harness",
+    );
+    expect(verifierSystem).not.toContain("mid-conversation system turns");
   });
 
   it("keeps verifier usage bound to the verifier request model after session model changes", async () => {
@@ -6880,6 +7313,7 @@ describe("AgentRuntime tool loop", () => {
       list,
       update,
       delete: deleteAutomation,
+      pause: vi.fn(async () => false),
     };
     let modelCallCount = 0;
     let secondRequest: any;
@@ -6965,6 +7399,7 @@ describe("AgentRuntime tool loop", () => {
       list: vi.fn(async () => []),
       update: vi.fn(),
       delete: vi.fn(),
+      pause: vi.fn(),
     };
     let modelCallCount = 0;
     const runtime = createTestAgentRuntime(
@@ -6981,7 +7416,7 @@ describe("AgentRuntime tool loop", () => {
                 request.tools
                   .map((tool: { name: string }) => tool.name)
                   .filter((name: string) => name.startsWith("Cron")),
-              ).toEqual(["CronList"]);
+              ).toEqual(["CronList", "CronPauseSelf"]);
               // 模拟 provider 无视声明工具面，直接返回三种 mutation tool call。
               return {
                 finishReason: "tool-calls",
@@ -7046,6 +7481,131 @@ describe("AgentRuntime tool loop", () => {
           error: expect.objectContaining({ type: CoreErrorType.PermissionDenied }),
         }),
       ]),
+    );
+  });
+
+  it("automation turn 的 CronPauseSelf 只暂停 Host 准入注入的本轮 automationId", async () => {
+    const sessionId = createSessionId("runtime-automation-pause-self");
+    const eventStore = createTestSessionEventStore();
+    const automationPort: AutomationPort = {
+      create: vi.fn(),
+      list: vi.fn(async () => []),
+      update: vi.fn(),
+      delete: vi.fn(),
+      pause: vi.fn(async () => true),
+    };
+    let modelCallCount = 0;
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build" },
+      {
+        automationPort,
+        eventStore,
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            modelCallCount++;
+            if (modelCallCount === 1) {
+              expect(request.tools.map((tool: { name: string }) => tool.name)).toContain(
+                "CronPauseSelf",
+              );
+              return {
+                finishReason: "tool-calls",
+                providerMetadata: undefined,
+                text: "",
+                toolCalls: [{ id: "pause-self", input: {}, name: "CronPauseSelf" }],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "paused",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+        permissionBroker: {
+          async requestPermission() {
+            return { decision: "allow" };
+          },
+        },
+      },
+    );
+
+    await runtime.executeTurn("stop when the condition is met", undefined, {
+      automationId: "automation-1",
+      toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete"],
+    });
+
+    // 暂停目标只能是 loop state 的 automationId，模型输入为空对象。
+    expect(automationPort.pause).toHaveBeenCalledTimes(1);
+    expect(automationPort.pause).toHaveBeenCalledWith({ id: "automation-1" });
+    const errors = (await eventStore.getEvents(sessionId)).filter(
+      (event) => event.type === SessionEventType.ToolCallError,
+    );
+    expect(errors).toHaveLength(0);
+  });
+
+  it("普通用户轮即使 provider 直接提交 CronPauseSelf 也由 handler 拒绝且不调用端口", async () => {
+    const sessionId = createSessionId("runtime-user-turn-pause-self-guard");
+    const eventStore = createTestSessionEventStore();
+    const automationPort: AutomationPort = {
+      create: vi.fn(),
+      list: vi.fn(async () => []),
+      update: vi.fn(),
+      delete: vi.fn(),
+      pause: vi.fn(async () => true),
+    };
+    let modelCallCount = 0;
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build" },
+      {
+        automationPort,
+        eventStore,
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            modelCallCount++;
+            if (modelCallCount === 1) {
+              // 普通用户轮没有本轮 automationId，provider 工具面不得出现 CronPauseSelf。
+              expect(request.tools.map((tool: { name: string }) => tool.name)).not.toContain(
+                "CronPauseSelf",
+              );
+              return {
+                finishReason: "tool-calls",
+                providerMetadata: undefined,
+                text: "",
+                toolCalls: [{ id: "pause-self-blocked", input: {}, name: "CronPauseSelf" }],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "done",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+        permissionBroker: {
+          async requestPermission() {
+            return { decision: "allow" };
+          },
+        },
+      },
+    );
+
+    await runtime.executeTurn("pause my automation");
+
+    expect(automationPort.pause).not.toHaveBeenCalled();
+    const errors = (await eventStore.getEvents(sessionId)).filter(
+      (event) => event.type === SessionEventType.ToolCallError,
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.payload).toEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ type: CoreErrorType.PermissionDenied }),
+      }),
     );
   });
 
@@ -8293,6 +8853,48 @@ describe("AgentRuntime tool loop", () => {
     expect((await runtime.getProjection()).pendingSteerInputs).toEqual([]);
   });
 
+  it("collects input attachments again for a text-only guide continuation", async () => {
+    const sessionId = createSessionId("runtime-guide-text-only-attachments");
+    let runtime: AgentRuntime;
+    const requests: unknown[] = [];
+
+    runtime = createTestAgentRuntime(
+      sessionId,
+      {
+        mode: "build",
+        outputStyle: { name: "Learning", prompt: "Explain tradeoffs while solving the task." },
+      },
+      {
+        eventStore: createTestSessionEventStore(),
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            requests.push(request.messages);
+            if (requests.length === 1) {
+              const activeTurn = runtime.getActiveTurnInfo();
+              await runtime.steerTurn({
+                expectedTurnId: activeTurn?.turnId,
+                input: "guide without a tool boundary",
+                delivery: "guide",
+              });
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "text-only completion",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+
+    await runtime.executeTurn("finish without tools");
+
+    expect(requests).toHaveLength(2);
+    // 文本回复后续上的 guide 是新输入，和工具批次之后一样收集输入附件。
+    expect(JSON.stringify(requests[1]).match(/Learning output style is active/g)).toHaveLength(2);
+  });
+
   it("does not inline-drain an ordinary queue item at a text-only model boundary", async () => {
     const sessionId = createSessionId("runtime-ordinary-queue-not-inline-drained");
     const eventStore = createTestSessionEventStore();
@@ -8583,14 +9185,14 @@ describe("AgentRuntime tool loop", () => {
     ]);
   });
 
-  it("drains multiple guides one per completed tool batch with distinct query ids", async () => {
+  it("drains all waiting guides together after the next completed tool batch", async () => {
     const sessionId = createSessionId("runtime-turn-steer-query-queue");
     const eventStore = createTestSessionEventStore();
     const registry = createToolRegistry();
     let runtime: AgentRuntime;
     let modelCallCount = 0;
     const requestQueryIds: Array<string | undefined> = [];
-    const lastUserContents: string[] = [];
+    const trailingUserTexts: string[][] = [];
 
     registry.register({
       inputSchema: {},
@@ -8616,10 +9218,14 @@ describe("AgentRuntime tool loop", () => {
           async generateText(request: any, observation) {
             modelCallCount++;
             requestQueryIds.push(observation.invocationContext?.traceContext?.queryId);
-            const lastUserMessage = [...withoutAgentListingMessages(request.messages)]
-              .reverse()
-              .find((message) => message.role === "user");
-            lastUserContents.push(String(lastUserMessage?.content ?? ""));
+            const messages = withoutAgentListingMessages(request.messages);
+            const lastResult = messages.findLastIndex((message: any) => message.role === "tool");
+            trailingUserTexts.push(
+              messages
+                .slice(lastResult + 1)
+                .filter((message: any) => message.role === "user")
+                .map((message: any) => String(message.content)),
+            );
             if (modelCallCount === 1) {
               const activeTurn = runtime.getActiveTurnInfo();
               expect(activeTurn?.steerable).toBe(true);
@@ -8650,24 +9256,16 @@ describe("AgentRuntime tool loop", () => {
               };
             }
 
-            return modelCallCount === 2
-              ? {
-                  finishReason: "tool-calls",
-                  providerMetadata: undefined,
-                  text: "",
-                  toolCalls: [{ id: "guide-boundary-2", name: "GuideBoundary", input: {} }],
-                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-                }
-              : {
-                  finishReason: "stop",
-                  providerMetadata: undefined,
-                  text: "answer after second queued follow-up",
-                  usage: {
-                    inputTokens: 1,
-                    outputTokens: 1,
-                    totalTokens: 2,
-                  },
-                };
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "answer after both queued follow-ups",
+              usage: {
+                inputTokens: 1,
+                outputTokens: 1,
+                totalTokens: 2,
+              },
+            };
           },
         } as never),
       },
@@ -8682,24 +9280,415 @@ describe("AgentRuntime tool loop", () => {
       (event) => event.type === SessionEventType.TurnSteerDrained,
     );
 
-    expect(result.response).toBe("answer after second queued follow-up");
-    expect(requestQueryIds).toEqual([
-      "query_original_request",
-      "query_first_steer",
-      "query_second_steer",
-    ]);
-    expect(lastUserContents).toEqual([
-      "original request",
-      "first queued follow-up",
-      "second queued follow-up",
-    ]);
-    expect(drainedEvents.map((event) => (event.payload as any).queryIds)).toEqual([
+    expect(result.response).toBe("answer after both queued follow-ups");
+    // 同一边界一次取出全部已等待的 guide；下一次请求归因到最后一条的 query。
+    expect(requestQueryIds).toEqual(["query_original_request", "query_second_steer"]);
+    // 默认测试模型不合并相邻 user 内容，不补换行。
+    expect(trailingUserTexts[1]).toEqual(["first queued follow-up", "second queued follow-up"]);
+    // 一起取出，但每条各自落库并各发一个 drained 事件。
+    const drainedPayloads = drainedEvents.map((event) => event.payload as any);
+    expect(drainedPayloads.map((payload) => payload.queryIds)).toEqual([
       ["query_first_steer"],
       ["query_second_steer"],
+    ]);
+    expect(drainedPayloads.map((payload) => payload.injectedMessageIds)).toEqual([
+      [expect.any(String)],
+      [expect.any(String)],
     ]);
     // 普通 active-turn steer 不需要显式 source；缺省即表示普通 guided steer。
     expect(queuedEvents.every((event) => !("source" in event.payload))).toBe(true);
     expect(drainedEvents.every((event) => !("sources" in event.payload))).toBe(true);
+  });
+
+  it.each([true, false])(
+    "keeps each guide's page state next to it when guides drain together, live and cold (MCS=%s)",
+    async (mcs) => {
+      const sessionId = createSessionId(`runtime-guide-gen-ui-pairing-${mcs}`);
+      const sessionStore = new RecordingSessionStore();
+      const registry = createToolRegistry();
+      let runtime: AgentRuntime;
+      let modelCallCount = 0;
+      let continuationMessages: any[] = [];
+      // guide 和页面状态带 mk: 标记，按出现顺序比较位置。
+      const guideMarkers = (messages: readonly unknown[]) =>
+        [...JSON.stringify(messages).matchAll(/mk:(st[a-z]+-\d)/g)].map((match) => match[1]);
+      const steerWithPageState = (input: string, state: string) =>
+        runtime.steerTurn({
+          delivery: "guide",
+          expectedTurnId: runtime.getActiveTurnInfo()?.turnId,
+          input,
+          // 与 App 发送 guide 的路径相同（input-facade 标为 user_steer）。
+          inputPresentation: "user_steer",
+          intent: { genUiContext: [{ path: "/workspace/gen-ui/widget.html", state }] },
+        });
+
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          concurrentSafe: true,
+          destructive: false,
+          name: "GuideBoundary",
+          needsApproval: false,
+          readOnly: true,
+          riskLevel: "low",
+          sideEffectScope: "none",
+        },
+        handler: async () => "tool boundary complete",
+      });
+
+      runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo" },
+        {
+          eventStore: createTestSessionEventStore(),
+          sessionStore,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            properties: { supportsMidConversationSystem: mcs },
+            async generateText(request: any) {
+              modelCallCount++;
+              if (modelCallCount === 1) {
+                // 工具运行期间，用户在两个不同的页面状态下各发一条消息；同一边界一起取出。
+                await steerWithPageState("mk:steer-1", "mk:state-1");
+                await steerWithPageState("mk:steer-2", "mk:state-2");
+                return {
+                  finishReason: "tool-calls",
+                  providerMetadata: undefined,
+                  text: "",
+                  toolCalls: [{ id: "guide-boundary-1", name: "GuideBoundary", input: {} }],
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                };
+              }
+              continuationMessages = withoutAgentListingMessages(request.messages);
+              return {
+                finishReason: "stop",
+                providerMetadata: undefined,
+                text: "answered both",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          } as never),
+        },
+      );
+
+      await runtime.executeTurn("original request");
+      // MCS 下两条 guide 合成一条 system，状态都在它之前的 user 侧；MCS 关时每个状态紧跟它的 guide。
+      const expected = mcs
+        ? ["state-1", "state-2", "steer-1", "steer-2"]
+        : ["steer-1", "state-1", "steer-2", "state-2"];
+      expect(modelCallCount).toBe(2);
+      expect(guideMarkers(continuationMessages)).toEqual(expected);
+
+      // 冷恢复从同一份输入快照派生状态，请求里的顺序与 live 相同。
+      const restored = new MessageHistoryImpl();
+      await hydrateMessageHistoryFromSession({
+        history: restored,
+        messages: await sessionStore.messages({ sessionID: sessionId }),
+      });
+      const coldMessages = buildProviderRequestMessages({
+        entries: restored.borrowReadOnlyRuntimeEntries(),
+        useMidConversationSystem: mcs,
+      }).messages;
+      expect(guideMarkers(coldMessages)).toEqual(expected);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the page state of a user_steer input that opens a new turn, live and cold (MCS=%s)",
+    async (mcs) => {
+      const sessionId = createSessionId(`runtime-send-now-gen-ui-${mcs}`);
+      const sessionStore = new RecordingSessionStore();
+      let lastMessages: any[] = [];
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo" },
+        {
+          eventStore: createTestSessionEventStore(),
+          sessionStore,
+          modelFactory: createTestModelFactory({
+            properties: { supportsMidConversationSystem: mcs },
+            async generateText(request: any) {
+              lastMessages = withoutAgentListingMessages(request.messages);
+              return {
+                finishReason: "stop",
+                providerMetadata: undefined,
+                text: "done",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          } as never),
+        },
+      );
+      const markers = (messages: readonly unknown[]) =>
+        [...JSON.stringify(messages).matchAll(/mk:([a-z-]+)/g)].map((match) => match[1]);
+
+      await runtime.executeTurn("mk:original");
+      // 旧版本的立即发送以 user_steer 开新一轮，已存会话仍是这种形式；页面状态要留在输入旁边。
+      await runtime.executeTurn("mk:send-now", undefined, {
+        inputPresentation: "user_steer",
+        intent: {
+          genUiContext: [{ path: "/workspace/gen-ui/widget.html", state: "mk:send-now-state" }],
+        },
+      } as never);
+      // 接在 text-only 回复之后，MCS 下也没有 system 锚点，降级为 user reminder，状态跟在它之后。
+      const expected = ["original", "send-now", "send-now-state"];
+      expect(markers(lastMessages)).toEqual(expected);
+
+      const restored = new MessageHistoryImpl();
+      await hydrateMessageHistoryFromSession({
+        history: restored,
+        messages: await sessionStore.messages({ sessionID: sessionId }),
+      });
+      const coldMessages = buildProviderRequestMessages({
+        entries: restored.borrowReadOnlyRuntimeEntries(),
+        useMidConversationSystem: mcs,
+      }).messages;
+      expect(markers(coldMessages)).toEqual(expected);
+    },
+  );
+
+  it("stops the guide drain at a guide reserved by send-now", async () => {
+    const sessionId = createSessionId("runtime-turn-steer-reserved-guide");
+    const eventStore = createTestSessionEventStore();
+    let runtime: AgentRuntime;
+    const trailingUserTexts: string[][] = [];
+
+    runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "yolo" },
+      {
+        eventStore,
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            const messages = withoutAgentListingMessages(request.messages);
+            const lastAssistant = messages.findLastIndex(
+              (message: any) => message.role === "assistant",
+            );
+            trailingUserTexts.push(
+              messages
+                .slice(lastAssistant + 1)
+                .filter((message: any) => message.role === "user")
+                .map((message: any) => String(message.content)),
+            );
+            if (trailingUserTexts.length === 1) {
+              const turnId = runtime.getActiveTurnInfo()?.turnId;
+              await runtime.steerTurn({
+                delivery: "guide",
+                expectedTurnId: turnId,
+                input: "guide a",
+              });
+              const reserved = await runtime.steerTurn({
+                delivery: "guide",
+                expectedTurnId: turnId,
+                input: "guide b reserved",
+              });
+              await runtime.steerTurn({
+                delivery: "guide",
+                expectedTurnId: turnId,
+                input: "guide c",
+              });
+              if (reserved.kind !== "queued") throw new Error("expected queued input");
+              await expect(
+                runtime.reservePendingInputById({
+                  pendingInputId: reserved.pendingInputId,
+                  reservationId: "send-now-command",
+                  traceContext: { sessionId, traceId: createTraceId("trace-reserved-guide") },
+                }),
+              ).resolves.toBe(true);
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: `step ${trailingUserTexts.length}`,
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+
+    await runtime.executeTurn("original request");
+    const drainedEvents = (await eventStore.getEvents(sessionId)).filter(
+      (event) => event.type === SessionEventType.TurnSteerDrained,
+    );
+
+    // 已被 send-now 预留的 guide 归预留方提升；按 FIFO 取到它为止，后面的 guide 也不越过它。
+    expect(trailingUserTexts[1]).toEqual(["guide a"]);
+    expect(drainedEvents).toHaveLength(1);
+    expect(
+      (drainedEvents[0]!.payload as any).drainedInputs.map((input: any) => input.text),
+    ).toEqual(["guide a"]);
+  });
+
+  it("settles each drained guide before the next, so a later persistence failure keeps the earlier one and leaves the rest queued", async () => {
+    const sessionId = createSessionId("runtime-turn-steer-partial-drain");
+    const eventStore = createTestSessionEventStore();
+    // 第二条 guide 的 user message + session input promote 提交失败。
+    class FailingGuideBStore extends RecordingSessionStore {
+      override async promoteSessionInput(
+        input: Parameters<RecordingSessionStore["promoteSessionInput"]>[0],
+      ): Promise<void> {
+        if (input.parts.some((part) => part.type === "text" && part.text === "guide b")) {
+          throw new Error("injected guide b promote failure");
+        }
+        await super.promoteSessionInput(input);
+      }
+    }
+    const sessionStore = new FailingGuideBStore();
+    let runtime: AgentRuntime;
+    let modelCallCount = 0;
+    const requestTexts: string[] = [];
+
+    runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "yolo" },
+      {
+        eventStore,
+        sessionStore,
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            modelCallCount++;
+            requestTexts.push(JSON.stringify(request.messages));
+            if (modelCallCount === 1) {
+              const turnId = runtime.getActiveTurnInfo()?.turnId;
+              for (const input of ["guide a", "guide b", "guide c"]) {
+                await runtime.steerTurn({ delivery: "guide", expectedTurnId: turnId, input });
+              }
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: `step ${modelCallCount}`,
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+
+    await runtime.executeTurn("original request").catch(() => undefined);
+    const events = await eventStore.getEvents(sessionId);
+    const drainedTexts = events
+      .filter((event) => event.type === SessionEventType.TurnSteerDrained)
+      .map((event) => (event.payload as any).drainedInputs.map((input: any) => input.text));
+    const queuedIds = events
+      .filter((event) => event.type === SessionEventType.TurnSteerQueued)
+      .map((event) => (event.payload as any).pendingInputId);
+
+    // A 的记录、移出队列与 drained 事实已按条完成；B 没有提交，不进入 drained，也不再请求模型。
+    expect(drainedTexts).toEqual([["guide a"]]);
+    expect(sessionStore.promotedSessionInputIds).toEqual([queuedIds[0]]);
+    expect(modelCallCount).toBe(1);
+    // B 与之后的 C 仍在队列里（error-paused），等待用户继续。
+    expect((await runtime.getProjection()).pendingSteerInputs.map((item) => item.input)).toEqual([
+      "guide b",
+      "guide c",
+    ]);
+
+    // B 仍在队列里，下一轮请求不能已经带着它；否则继续队列时模型会看到两次。
+    await runtime.executeTurn("next request");
+    expect(requestTexts.at(-1)).toContain("guide a");
+    expect(requestTexts.at(-1)).not.toContain("guide b");
+  });
+
+  it("finishes a started guide drain when the turn is stopped mid-way, and the next turn sends a valid request", async () => {
+    const sessionId = createSessionId("runtime-turn-steer-stop-during-drain");
+    const eventStore = createTestSessionEventStore();
+    const registry = createToolRegistry();
+    let runtime: AgentRuntime;
+    // 第一条 guide 提交期间用户按停止。
+    class StopDuringGuideAStore extends RecordingSessionStore {
+      override async promoteSessionInput(
+        input: Parameters<RecordingSessionStore["promoteSessionInput"]>[0],
+      ): Promise<void> {
+        if (input.parts.some((part) => part.type === "text" && part.text === "guide a")) {
+          runtime.stopActiveForegroundExecution({ reason: "user stop" });
+        }
+        await super.promoteSessionInput(input);
+      }
+    }
+    const sessionStore = new StopDuringGuideAStore();
+    const requests: any[][] = [];
+
+    registry.register({
+      inputSchema: {},
+      metadata: {
+        concurrentSafe: true,
+        destructive: false,
+        name: "GuideBoundary",
+        needsApproval: false,
+        readOnly: true,
+        riskLevel: "low",
+        sideEffectScope: "none",
+      },
+      handler: async () => "tool boundary complete",
+    });
+
+    runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "yolo" },
+      {
+        eventStore,
+        sessionStore,
+        toolRegistry: registry,
+        modelFactory: createTestModelFactory({
+          async generateText(request: any) {
+            requests.push(withoutAgentListingMessages(request.messages));
+            if (requests.length === 1) {
+              const turnId = runtime.getActiveTurnInfo()?.turnId;
+              for (const input of ["guide a", "guide b", "guide c"]) {
+                await runtime.steerTurn({ delivery: "guide", expectedTurnId: turnId, input });
+              }
+              return {
+                finishReason: "tool-calls",
+                providerMetadata: undefined,
+                text: "",
+                toolCalls: [{ id: "guide-boundary-1", name: "GuideBoundary", input: {} }],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "next answer",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+
+    await expect(runtime.executeTurn("original request")).rejects.toMatchObject({
+      type: CoreErrorType.TurnCancelled,
+    });
+    const drainedTexts = (await eventStore.getEvents(sessionId))
+      .filter((event) => event.type === SessionEventType.TurnSteerDrained)
+      .map((event) => (event.payload as any).drainedInputs.map((input: any) => input.text));
+
+    // 已开始的取出做完整批：停止在 a 提交期间到达，b、c 仍按条提交并各有自己的 drained 事件。
+    expect(drainedTexts).toEqual([["guide a"], ["guide b"], ["guide c"]]);
+    // 停止在本批提交后生效：本轮不再请求模型，也没有 guide 退回队列。
+    expect(requests).toHaveLength(1);
+    expect((await runtime.getProjection()).pendingSteerInputs).toEqual([]);
+
+    // 下一轮照常：tool call 后紧跟它的结果，之后依次是三条 guide、中断标记与新输入。
+    await expect(runtime.executeTurn("next request")).resolves.toMatchObject({
+      response: "next answer",
+    });
+    const next = requests.at(-1)!;
+    const toolCallIndex = next.findIndex(
+      (message: any) =>
+        message.role === "assistant" &&
+        message.toolCalls?.some((call: any) => call.id === "guide-boundary-1"),
+    );
+    expect(toolCallIndex).toBeGreaterThan(-1);
+    expect(next[toolCallIndex + 1]?.role).toBe("tool");
+    expect(
+      next
+        .slice(toolCallIndex + 2)
+        .filter((message: any) => message.role === "user")
+        .map((message: any) => providerContentToText(message.content)),
+    ).toEqual(["guide a", "guide b", "guide c", "[Request interrupted by user]", "next request"]);
   });
 
   it("rejects steering when the expected turn id is stale", async () => {
@@ -8983,7 +9972,7 @@ describe("AgentRuntime tool loop", () => {
         newText: "first edited",
         traceContext,
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("edited");
     await expect(
       runtime.reorderPendingInput({
         pendingInputId: second.pendingInputId,
@@ -9143,6 +10132,468 @@ describe("AgentRuntime tool loop", () => {
     // send-now 从 queue 摘除后仍保持 admitted；真正的 user message 会在另一条
     // startPromptTurn 写路径中原子 promotion，崩溃则由恢复清扫置 discarded。
     expect(sessionStore.settledSessionInputIds).not.toContain(queued.pendingInputId);
+  });
+
+  it("freezes a queued input for composer edit until the owning editor submits or releases it", async () => {
+    // docs/ui/composer-edit-mode.md：编辑锁与 reservation 互斥；冻结期间不能被删除、重排、
+    // 提升，只有持锁编辑器的 editPendingInputById 能写回并同时释放锁。
+    const sessionId = createSessionId("runtime-turn-steer-edit-lock");
+    const eventStore = createTestSessionEventStore();
+    const sessionStore = new RecordingSessionStore();
+    const modelStarted = deferred();
+    const finishModel = deferred();
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build" },
+      {
+        eventStore,
+        sessionStore,
+        modelFactory: createTestModelFactory({
+          async generateText() {
+            modelStarted.resolve();
+            await finishModel.promise;
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "first answer",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+    const traceContext = { sessionId, traceId: createTraceId("trace-edit-lock") };
+    const pendingTurn = runtime.executeTurn("run while editing");
+    await modelStarted.promise;
+    const queued = await runtime.steerTurn({
+      input: "edit me",
+      delivery: "queue",
+      intent: {
+        sourceCommandId: "command-edit",
+        queueItemId: "queue-edit",
+        clientId: "desktop",
+        kind: "sendText",
+        admissionSeq: 1,
+        admittedAt: 1,
+        requestedDelivery: "queue",
+        admittedDelivery: "queue",
+        mode: "build",
+      },
+    });
+    const other = await runtime.steerTurn({ input: "other", delivery: "queue" });
+    if (queued.kind !== "queued" || other.kind !== "queued") {
+      throw new Error("expected queued inputs");
+    }
+    const lock = { editorId: "editor-a", clientId: "desktop", inputOrigin: "desktop" as const };
+
+    await expect(
+      runtime.lockPendingInputEdit({
+        pendingInputId: queued.pendingInputId,
+        editLock: lock,
+        traceContext,
+      }),
+    ).resolves.toBe("locked");
+    await expect(
+      runtime.lockPendingInputEdit({
+        pendingInputId: queued.pendingInputId,
+        editLock: { ...lock, editorId: "editor-b" },
+        traceContext,
+      }),
+    ).resolves.toBe("lockedByOther");
+    await expect(
+      runtime.lockPendingInputEdit({
+        pendingInputId: "missing-input",
+        editLock: lock,
+        traceContext,
+      }),
+    ).resolves.toBe("missing");
+    expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toEqual(lock);
+
+    // 冻结项：reserve / 删除 / 重排都被拒绝；其他项不受影响。
+    await expect(
+      runtime.reservePendingInputById({
+        pendingInputId: queued.pendingInputId,
+        reservationId: "send-now",
+        traceContext,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      runtime.removePendingInputById({
+        pendingInputId: queued.pendingInputId,
+        reason: "user_removed",
+        traceContext,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      runtime.reorderPendingInput({
+        pendingInputId: queued.pendingInputId,
+        beforePendingInputId: null,
+        traceContext,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      runtime.reorderPendingInput({
+        pendingInputId: other.pendingInputId,
+        beforePendingInputId: queued.pendingInputId,
+        traceContext,
+      }),
+    ).resolves.toBe(true);
+
+    // 未持锁的写回不能覆盖冻结项；声明错误编辑器视为锁已丢失。
+    await expect(
+      runtime.editPendingInputById({
+        pendingInputId: queued.pendingInputId,
+        newText: "overwrite",
+        traceContext,
+      }),
+    ).resolves.toBe("editLocked");
+    await expect(
+      runtime.editPendingInputById({
+        pendingInputId: queued.pendingInputId,
+        newText: "overwrite",
+        editorId: "editor-b",
+        traceContext,
+      }),
+    ).resolves.toBe("lockLost");
+
+    const attachmentRefs = [
+      { ref: "artifact:new", fileName: "new.txt", mime: "text/plain", bytes: 3 },
+    ];
+    const modelSelection = { providerId: "provider-edit", modelId: "model-edit" };
+    await expect(
+      runtime.editPendingInputById({
+        pendingInputId: queued.pendingInputId,
+        newText: "edited text",
+        editorId: "editor-a",
+        attachmentRefs,
+        modelSelection,
+        mode: "yolo",
+        planEnabled: true,
+        traceContext,
+      }),
+    ).resolves.toBe("edited");
+    expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toBeUndefined();
+
+    const events = await eventStore.getEvents(sessionId);
+    const lockEvents = events
+      .filter((event) => event.type === SessionEventType.TurnSteerEditLockChanged)
+      .map((event) => (event.payload as { editLock?: unknown }).editLock ?? null);
+    expect(lockEvents).toEqual([lock, null]);
+    const editedEvent = events
+      .filter((event) => event.type === SessionEventType.TurnSteerQueued)
+      .at(-1);
+    expect(editedEvent?.payload).toMatchObject({
+      pendingInputId: queued.pendingInputId,
+      input: "edited text",
+      intent: {
+        text: "edited text",
+        attachmentRefs,
+        modelSelection,
+        mode: "yolo",
+        planEnabled: true,
+      },
+    });
+
+    // 只改配置（applyQueueItemsConfig）：缺省 newText 保留原输入，不写正文更新。
+    const inputUpdatesBefore = sessionStore.sessionInputUpdates.length;
+    await expect(
+      runtime.editPendingInputById({
+        pendingInputId: queued.pendingInputId,
+        mode: "guarded",
+        traceContext,
+      }),
+    ).resolves.toBe("edited");
+    expect(sessionStore.sessionInputUpdates).toHaveLength(inputUpdatesBefore);
+    const configEdited = (await eventStore.getEvents(sessionId))
+      .filter((event) => event.type === SessionEventType.TurnSteerQueued)
+      .at(-1);
+    expect(configEdited?.payload).toMatchObject({
+      pendingInputId: queued.pendingInputId,
+      input: "edited text",
+      intent: { text: "edited text", attachmentRefs, modelSelection, mode: "guarded" },
+    });
+
+    // 解锁后恢复正常：可再次加锁并由任意端解除。
+    await expect(
+      runtime.lockPendingInputEdit({
+        pendingInputId: queued.pendingInputId,
+        editLock: lock,
+        traceContext,
+      }),
+    ).resolves.toBe("locked");
+    await expect(
+      runtime.releasePendingInputEdit({ pendingInputId: queued.pendingInputId, traceContext }),
+    ).resolves.toBe(true);
+    await expect(
+      runtime.releasePendingInputEdit({ pendingInputId: queued.pendingInputId, traceContext }),
+    ).resolves.toBe(false);
+    await expect(
+      runtime.reservePendingInputById({
+        pendingInputId: queued.pendingInputId,
+        reservationId: "send-now",
+        traceContext,
+      }),
+    ).resolves.toBe(true);
+    // reserve 后不能再被冻结，与 sendQueuedNow 互斥。
+    await expect(
+      runtime.lockPendingInputEdit({
+        pendingInputId: queued.pendingInputId,
+        editLock: lock,
+        traceContext,
+      }),
+    ).resolves.toBe("reserved");
+
+    finishModel.resolve();
+    await pendingTurn;
+  });
+
+  it("drops a queued input together with its composer edit lock when a rebuilt runtime resumes", async () => {
+    // 编辑锁只属于当前 runtime 实例（docs/ui/composer-edit-mode.md「锁的释放」）。新 runtime
+    // 必须经 resumeFromStore 丢弃残留队列项（session_resumed），投影与空锁表才保持一致；
+    // 否则会出现「投影显示已锁、runtime 查不到锁」而无法解除、阻塞续跑。
+    const sessionId = createSessionId("runtime-edit-lock-resume");
+    const eventStore = createTestSessionEventStore();
+    const sessionStore = new RecordingSessionStore();
+    const modelStarted = deferred();
+    const finishModel = deferred();
+    const createRuntime = () =>
+      createTestAgentRuntime(
+        sessionId,
+        { mode: "build", workingDirectory: "/tmp/zcode-edit-lock-resume" },
+        {
+          eventStore,
+          sessionStore,
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              modelStarted.resolve();
+              await finishModel.promise;
+              return {
+                finishReason: "stop",
+                providerMetadata: undefined,
+                text: "answer",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          } as never),
+        },
+      );
+    const traceContext = { sessionId, traceId: createTraceId("trace-edit-lock-resume") };
+    const firstRuntime = createRuntime();
+    const pendingTurn = firstRuntime.executeTurn("run while editing");
+    await modelStarted.promise;
+    const queued = await firstRuntime.steerTurn({ input: "edit me", delivery: "queue" });
+    if (queued.kind !== "queued") throw new Error("expected queued input");
+    await expect(
+      firstRuntime.lockPendingInputEdit({
+        pendingInputId: queued.pendingInputId,
+        editLock: { editorId: "editor-a", clientId: "desktop" },
+        traceContext,
+      }),
+    ).resolves.toBe("locked");
+
+    const resumedRuntime = createRuntime();
+    await resumedRuntime.resumeFromStore();
+
+    expect((await resumedRuntime.getProjection()).pendingSteerInputs).toHaveLength(0);
+    expect(resumedRuntime.getPendingInputEditLock(queued.pendingInputId)).toBeUndefined();
+    const discarded = (await eventStore.getEvents(sessionId)).find(
+      (event) => event.type === SessionEventType.TurnSteerDiscarded,
+    );
+    expect(discarded?.payload).toMatchObject({
+      pendingInputIds: [queued.pendingInputId],
+      reason: "session_resumed",
+    });
+
+    finishModel.resolve();
+    await pendingTurn;
+  });
+
+  it("keeps a frozen item's edit lock when clearing the queue fails to record the discard", async () => {
+    // docs/ui/composer-edit-mode.md：锁与队列项同生同灭。清空队列写丢弃事件失败时，
+    // 项仍在投影里，锁也必须仍在 runtime 里，才能被解除且继续拦住删除。
+    const sessionId = createSessionId("runtime-edit-lock-clear-failure");
+    const baseStore = createTestSessionEventStore();
+    let failNextDiscard = true;
+    const eventStore = new Proxy(baseStore, {
+      get(target, property, receiver) {
+        if (property === "append") {
+          return async (event: SessionEvent) => {
+            if (failNextDiscard && event.type === SessionEventType.TurnSteerDiscarded) {
+              failNextDiscard = false;
+              throw new Error("discard append failed");
+            }
+            return target.append(event);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const sessionStore = new RecordingSessionStore();
+    const modelStarted = deferred();
+    const finishModel = deferred();
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build" },
+      {
+        eventStore,
+        sessionStore,
+        modelFactory: createTestModelFactory({
+          async generateText() {
+            modelStarted.resolve();
+            await finishModel.promise;
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "answer",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+    const traceContext = { sessionId, traceId: createTraceId("trace-edit-lock-clear-failure") };
+    const pendingTurn = runtime.executeTurn("run while editing");
+    await modelStarted.promise;
+    const queued = await runtime.steerTurn({ input: "edit me", delivery: "queue" });
+    if (queued.kind !== "queued") throw new Error("expected queued input");
+    const lock = { editorId: "editor-a", clientId: "desktop" };
+    await runtime.lockPendingInputEdit({
+      pendingInputId: queued.pendingInputId,
+      editLock: lock,
+      traceContext,
+    });
+
+    await expect(runtime.clearAllPendingInputs(traceContext)).rejects.toThrow(
+      "discard append failed",
+    );
+    expect((await runtime.getProjection()).pendingSteerInputs).toMatchObject([
+      { pendingInputId: queued.pendingInputId },
+    ]);
+    expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toEqual(lock);
+    await expect(
+      runtime.removePendingInputById({
+        pendingInputId: queued.pendingInputId,
+        reason: "user_removed",
+        traceContext,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      runtime.releasePendingInputEdit({ pendingInputId: queued.pendingInputId, traceContext }),
+    ).resolves.toBe(true);
+
+    // 重试清空成功后，项与锁一起消失。
+    await runtime.lockPendingInputEdit({
+      pendingInputId: queued.pendingInputId,
+      editLock: lock,
+      traceContext,
+    });
+    await expect(runtime.clearAllPendingInputs(traceContext)).resolves.toBe(1);
+    expect((await runtime.getProjection()).pendingSteerInputs).toHaveLength(0);
+    expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toBeUndefined();
+
+    finishModel.resolve();
+    await pendingTurn;
+  });
+
+  it("keeps the edit lock when the unlock event after an edit or release fails to persist", async () => {
+    // docs/ui/composer-edit-mode.md：锁的内存状态与锁事件同生同灭。解锁事件写入失败时，
+    // 投影仍显示锁，runtime 也必须仍持锁：可重试解除，且删除继续被拒绝。
+    const sessionId = createSessionId("runtime-edit-lock-unlock-failure");
+    const baseStore = createTestSessionEventStore();
+    let failNextUnlock = false;
+    const eventStore = new Proxy(baseStore, {
+      get(target, property, receiver) {
+        if (property === "append") {
+          return async (event: SessionEvent) => {
+            const unlocking =
+              event.type === SessionEventType.TurnSteerEditLockChanged &&
+              !(event.payload as { editLock?: unknown }).editLock;
+            if (failNextUnlock && unlocking) {
+              failNextUnlock = false;
+              throw new Error("unlock append failed");
+            }
+            return target.append(event);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const sessionStore = new RecordingSessionStore();
+    const modelStarted = deferred();
+    const finishModel = deferred();
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build" },
+      {
+        eventStore,
+        sessionStore,
+        modelFactory: createTestModelFactory({
+          async generateText() {
+            modelStarted.resolve();
+            await finishModel.promise;
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: "answer",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+    const traceContext = { sessionId, traceId: createTraceId("trace-edit-lock-unlock-failure") };
+    const pendingTurn = runtime.executeTurn("run while editing");
+    await modelStarted.promise;
+    const queued = await runtime.steerTurn({ input: "edit me", delivery: "queue" });
+    if (queued.kind !== "queued") throw new Error("expected queued input");
+    const lock = { editorId: "editor-a", clientId: "desktop" };
+    const expectStillLocked = async () => {
+      expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toEqual(lock);
+      await expect(
+        runtime.removePendingInputById({
+          pendingInputId: queued.pendingInputId,
+          reason: "user_removed",
+          traceContext,
+        }),
+      ).resolves.toBe(false);
+    };
+    await runtime.lockPendingInputEdit({
+      pendingInputId: queued.pendingInputId,
+      editLock: lock,
+      traceContext,
+    });
+
+    // 编辑提交：内容已写入，解锁事件失败。
+    failNextUnlock = true;
+    await expect(
+      runtime.editPendingInputById({
+        pendingInputId: queued.pendingInputId,
+        newText: "edited",
+        editorId: "editor-a",
+        traceContext,
+      }),
+    ).rejects.toThrow("unlock append failed");
+    await expectStillLocked();
+
+    // 手动解除：解锁事件失败，锁保留；重试成功后才删除。
+    failNextUnlock = true;
+    await expect(
+      runtime.releasePendingInputEdit({ pendingInputId: queued.pendingInputId, traceContext }),
+    ).rejects.toThrow("unlock append failed");
+    await expectStillLocked();
+    await expect(
+      runtime.releasePendingInputEdit({ pendingInputId: queued.pendingInputId, traceContext }),
+    ).resolves.toBe(true);
+    expect(runtime.getPendingInputEditLock(queued.pendingInputId)).toBeUndefined();
+    const lockEvents = (await baseStore.getEvents(sessionId))
+      .filter((event) => event.type === SessionEventType.TurnSteerEditLockChanged)
+      .map((event) => Boolean((event.payload as { editLock?: unknown }).editLock));
+    expect(lockEvents).toEqual([true, false]);
+
+    finishModel.resolve();
+    await pendingTurn;
   });
 
   it("discards queued-but-not-drained steering input during resume", async () => {
@@ -9549,7 +11000,7 @@ describe("AgentRuntime tool loop", () => {
     await expect(pendingTurn).rejects.toMatchObject({ type: CoreErrorType.TurnCancelled });
   });
 
-  it("returns a failed tool result for sanitized malformed input and continues the run", async () => {
+  it("returns a failed tool result for schema-invalid empty input and continues the run", async () => {
     const sessionId = createSessionId("runtime-malformed-tool-input-recovery");
     const eventStore = createTestSessionEventStore();
     const sessionStore = new RecordingSessionStore();
@@ -9625,7 +11076,8 @@ describe("AgentRuntime tool loop", () => {
           async *streamText(request: any) {
             modelCallCount++;
             if (modelCallCount === 1) {
-              // adapter 已把 final tool-call 的 malformed JSON 严格降级为普通 {} input。
+              // 普通 {} input（不带解析失败标记）：覆盖 schema 拒绝后继续本轮。adapter 对 malformed JSON
+              // 返回的是带标记的 {}，那条路径见 tool-input-normalization.test.ts。
               yield {
                 type: "tool_call",
                 toolCall: {
@@ -9716,21 +11168,25 @@ describe("AgentRuntime tool loop", () => {
     expect(result.response).toBe("recovered after malformed tool input");
     expect(assistantToolUse?.toolCalls).toEqual([
       {
+        blockIndex: 0,
         id: "malformed-ask-call",
         input: {},
         name: "AskUserQuestionFixture",
       },
       {
+        blockIndex: 1,
         id: "empty-input-call",
         input: {},
         name: "EmptyInputFixture",
       },
       {
+        blockIndex: 2,
         id: "unknown-tool-call",
         input: {},
         name: "UnknownFixture",
       },
       {
+        blockIndex: 3,
         id: "empty-name-call",
         input: {},
         name: "",
@@ -9761,8 +11217,8 @@ describe("AgentRuntime tool loop", () => {
       toolCallId: "unknown-tool-call",
       toolName: "UnknownFixture",
     });
-    expect(providerContentToText(unknownToolResult?.content)).toContain(
-      "Tool not found: UnknownFixture",
+    expect(providerContentToText(unknownToolResult?.content)).toBe(
+      "<tool_use_error>Error: No such tool available: UnknownFixture</tool_use_error>",
     );
     expect(emptyNameToolResult).toMatchObject({
       isError: true,
@@ -9785,6 +11241,121 @@ describe("AgentRuntime tool loop", () => {
       },
       tool: "empty_tool_name",
     });
+  });
+
+  it("reports unparseable tool input JSON end to end without running the tool", async () => {
+    // adapter → runtime → executor → 下一次请求：标记按引用传到 executor；历史与持久化里 input 仍是 {}。
+    const sessionId = createSessionId("runtime-unparsed-tool-input");
+    const sessionStore = new RecordingSessionStore();
+    const registry = createToolRegistry();
+    const ranTools: string[] = [];
+    let modelCallCount = 0;
+    let recoveryRequest: any;
+    const raw = '{"questions": [unterminated';
+
+    for (const [name, required] of [
+      ["AskUserQuestionFixture", ["questions"]],
+      ["EmptyInputFixture", []],
+    ] as const) {
+      registry.register({
+        inputSchema: {
+          type: "object",
+          properties: name === "EmptyInputFixture" ? {} : { questions: { type: "array" } },
+          required: [...required],
+          additionalProperties: false,
+        },
+        metadata: {
+          concurrentSafe: true,
+          destructive: false,
+          name,
+          needsApproval: false,
+          readOnly: true,
+          riskLevel: "low",
+          sideEffectScope: "none",
+        },
+        handler: async () => {
+          ranTools.push(name);
+          return "should-not-run";
+        },
+      });
+    }
+
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "yolo", modelStreaming: "on" },
+      {
+        eventStore: createTestSessionEventStore(),
+        sessionStore,
+        toolRegistry: registry,
+        modelFactory: createTestModelFactory({
+          async generateText() {
+            throw new Error("generateText should not be used");
+          },
+          async *streamText(request: any) {
+            modelCallCount++;
+            if (modelCallCount === 1) {
+              for (const [id, name] of [
+                ["unparsed-ask-call", "AskUserQuestionFixture"],
+                ["unparsed-empty-call", "EmptyInputFixture"],
+              ]) {
+                yield {
+                  type: "tool_call",
+                  toolCall: { id, input: markUnparsedToolInput(raw), name },
+                };
+              }
+              yield {
+                type: "finish",
+                finishReason: "tool-calls",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+              return;
+            }
+            recoveryRequest = request;
+            yield { type: "text_delta", text: "recovered" };
+            yield {
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+      },
+    );
+
+    await runtime.executeTurn("ask a question");
+
+    // 没有必填参数的工具原来会用空输入直接执行；现在两个都不执行。
+    expect(ranTools).toEqual([]);
+    const assistantToolUse = recoveryRequest.messages.find(
+      (message: any) => message.role === "assistant" && message.toolCalls?.length > 0,
+    );
+    expect(JSON.stringify(assistantToolUse?.toolCalls.map((call: any) => call.input))).toBe(
+      "[{},{}]",
+    );
+    for (const [id, name] of [
+      ["unparsed-ask-call", "AskUserQuestionFixture"],
+      ["unparsed-empty-call", "EmptyInputFixture"],
+    ]) {
+      const toolResult = recoveryRequest.messages.find(
+        (message: any) => message.role === "tool" && message.toolCallId === id,
+      );
+      expect(toolResult).toMatchObject({ isError: true, toolName: name });
+      expect(providerContentToText(toolResult?.content)).toBe(
+        [
+          `<tool_use_error>InputValidationError: ${name} was called with input that could not be parsed as JSON.`,
+          `You sent (first ${raw.length} of ${raw.length} bytes): ${raw}`,
+          "Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.</tool_use_error>",
+        ].join("\n"),
+      );
+    }
+    const persistedParts = (await sessionStore.messages({ sessionID: sessionId }))
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool");
+    expect(persistedParts.map((part: any) => JSON.stringify(part.state.input))).toEqual([
+      "{}",
+      "{}",
+    ]);
+    expect(persistedParts.map((part: any) => part.state.status)).toEqual(["error", "error"]);
   });
 
   it("keeps side-effecting streamed tool calls behind the end-of-stream boundary", async () => {
@@ -10174,7 +11745,7 @@ describe("AgentRuntime tool loop", () => {
         expect.objectContaining({
           message: expect.objectContaining({
             role: "assistant",
-            toolCalls: [{ id: "fallback-read", name: "FallbackRead", input: {} }],
+            toolCalls: [{ id: "fallback-read", name: "FallbackRead", input: {}, blockIndex: 0 }],
           }),
         }),
       );
@@ -11134,6 +12705,7 @@ describe("AgentRuntime tool loop", () => {
     const registry = createToolRegistry();
     const artifactStore = new RecordingArtifactStore();
     let modelCallCount = 0;
+    let noOp = false;
 
     registry.register({
       inputSchema: {},
@@ -11147,7 +12719,7 @@ describe("AgentRuntime tool loop", () => {
         sideEffectScope: "workspace",
       },
       handler: async () => ({
-        content: "export const value = 2;\n",
+        content: noOp ? "export const value = 1;\n" : "export const value = 2;\n",
         filePath: "/work/src/demo.ts",
         originalFile: "export const value = 1;\n",
         structuredPatch: [
@@ -11248,6 +12820,14 @@ describe("AgentRuntime tool loop", () => {
       toolName: "WriteLike",
       version: 1,
     });
+    noOp = true;
+    modelCallCount = 0;
+    await runtime.executeTurn("write identical content");
+    expect(
+      (await eventStore.getEvents(sessionId)).filter(
+        (event) => event.type === SessionEventType.CheckpointCreated,
+      ),
+    ).toHaveLength(1);
   });
 
   it("keeps checkpoint and file summary coverage for approved files outside the workspace", async () => {
@@ -11326,6 +12906,979 @@ describe("AgentRuntime tool loop", () => {
       events.filter((event) => event.type === SessionEventType.ModelComplete).at(-1)?.payload,
     ).toHaveProperty("fileChanges");
   });
+
+  it.each(["artifact", "event"] as const)(
+    "retains successful file changes when checkpoint %s persistence fails",
+    async (failurePoint) => {
+      const sessionId = createSessionId(`runtime-checkpoint-failure-${failurePoint}`);
+      const eventStore = createTestSessionEventStore();
+      const artifactStore = new RecordingArtifactStore();
+      const failure = new Error("disk full");
+      const append = eventStore.append.bind(eventStore);
+      const checkpointAttempts = vi.fn();
+      eventStore.append = async (event) => {
+        if (event.type === SessionEventType.CheckpointCreated && failurePoint === "event") {
+          checkpointAttempts();
+          throw failure;
+        }
+        return append(event);
+      };
+      if (failurePoint === "artifact") {
+        artifactStore.writeToolResultArtifact = async () => {
+          checkpointAttempts();
+          throw failure;
+        };
+      }
+      const logger = {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        child() {
+          return this;
+        },
+      };
+      const registry = createToolRegistry();
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          name: "WriteLike",
+          concurrentSafe: false,
+          destructive: false,
+          needsApproval: false,
+          readOnly: false,
+          riskLevel: "medium",
+          sideEffectScope: "workspace",
+        },
+        handler: async () => ({
+          filePath: "/work/src/demo.ts",
+          originalFile: "before\n",
+          content: "after\n",
+          structuredPatch: [
+            { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-before", "+after"] },
+          ],
+          type: "update",
+        }),
+      });
+      let modelCalls = 0;
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore,
+          logger,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              modelCalls += 1;
+              return {
+                finishReason: modelCalls === 1 ? "tool-calls" : "stop",
+                text: modelCalls === 1 ? "" : "done",
+                toolCalls:
+                  modelCalls === 1 ? [{ id: "write-failure", name: "WriteLike", input: {} }] : [],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          }),
+        },
+      );
+      await expect(runtime.executeTurn("write despite checkpoint failure")).resolves.toMatchObject({
+        response: "done",
+      });
+      expect(checkpointAttempts).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        "checkpoint.create.failed",
+        expect.objectContaining({ toolCallId: "write-failure" }),
+      );
+      const events = await eventStore.getEvents(sessionId);
+      expect(
+        events.find((event) => event.type === SessionEventType.ToolCallResult)?.payload,
+      ).toMatchObject({ result: { success: true } });
+      expect(
+        events.filter((event) => event.type === SessionEventType.CheckpointCreated),
+      ).toHaveLength(0);
+      expect(await runtime.listWorkspaceCheckpoints()).toHaveLength(0);
+      expect(
+        events.filter((event) => event.type === SessionEventType.ModelComplete).at(-1)?.payload,
+      ).toMatchObject({
+        fileChanges: {
+          files: 1,
+          additions: 1,
+          deletions: 1,
+          version: 1,
+          items: [{ path: "/work/src/demo.ts", writeCount: 1 }],
+        },
+      });
+    },
+  );
+
+  it.each([1, 2])(
+    "rejects partial rewind when completed tool part %s cannot persist",
+    async (failAt) => {
+      const sessionId = createSessionId(`tool-part-gap-${failAt}`);
+      const eventStore = createTestSessionEventStore();
+      const artifactStore = new RecordingArtifactStore();
+      const sessionStore = new RecordingSessionStore();
+      const fileSystemPort = new MemoryFileSystem({ "/work/a": "old\n", "/work/b": "old\n" });
+      const savePart = sessionStore.savePart.bind(sessionStore);
+      sessionStore.savePart = async (part) => {
+        if (
+          part.type === "tool" &&
+          part.callID === `write-${failAt}` &&
+          part.state.status === "completed"
+        )
+          throw new Error("TOOL_PART_WRITE_FAILED");
+        return savePart(part);
+      };
+      const registry = createToolRegistry();
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          name: "WriteLike",
+          concurrentSafe: false,
+          destructive: false,
+          needsApproval: false,
+          readOnly: false,
+          riskLevel: "medium",
+          sideEffectScope: "workspace",
+        },
+        handler: async (input: any) => {
+          fileSystemPort.files.set(input.path, "new\n");
+          return {
+            filePath: input.path,
+            originalFile: "old\n",
+            content: "new\n",
+            type: "update",
+            structuredPatch: [
+              { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] },
+            ],
+          };
+        },
+      });
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore,
+          sessionStore,
+          fileSystemPort,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              return {
+                finishReason: "tool-calls",
+                text: "",
+                toolCalls: [
+                  { id: "write-1", name: "WriteLike", input: { path: "/work/a" } },
+                  { id: "write-2", name: "WriteLike", input: { path: "/work/b" } },
+                ],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          }),
+        },
+      );
+      await expect(runtime.executeTurn("write both in one batch")).rejects.toBeDefined();
+      const events = await eventStore.getEvents(sessionId);
+      const turnId = events.find((event) => event.type === SessionEventType.TurnStarted)!.turnId!;
+      const summary = events.find(
+        (event) => event.type === SessionEventType.WorkspaceFileChangeSummary,
+      )?.payload;
+      expect(summary).toMatchObject({
+        files: 2,
+        version: 2,
+        additions: 2,
+        deletions: 2,
+        items: expect.arrayContaining([
+          expect.objectContaining({ path: "/work/b", checkpointMissing: true }),
+        ]),
+      });
+      const cold = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore: createTestSessionEventStore(),
+          sessionStore,
+          fileSystemPort,
+          toolRegistry: registry,
+        },
+      );
+      await restoreWorkspaceCheckpointEntries(
+        cold as never,
+        { traceId: createTraceId("cold"), sessionId } as never,
+      );
+      for (const target of [runtime, cold]) {
+        expect((await target.previewWorkspaceFileRewind({ targetTurnId: turnId })).canApply).toBe(
+          false,
+        );
+        expect((await target.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+          false,
+        );
+        expect(Object.fromEntries(fileSystemPort.files)).toEqual({
+          "/work/a": "new\n",
+          "/work/b": "new\n",
+        });
+      }
+    },
+  );
+
+  it.each(["batch-event", "summary-read", "summary-compute", "stop-summary-compute"] as const)(
+    "isolates file settlement fault: %s",
+    async (fault) => {
+      const sessionId = createSessionId(`settlement-fault-${fault}`);
+      const eventStore = createTestSessionEventStore();
+      const artifactStore = new RecordingArtifactStore();
+      const sessionStore = new RecordingSessionStore();
+      const fileSystemPort = new MemoryFileSystem({ "/work/a": "old\n", "/work/b": "old\n" });
+      const registry = createToolRegistry();
+      const abort = new AbortController();
+      const logger = {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        child() {
+          return this;
+        },
+      };
+      let batches = 0;
+      let calls = 0;
+      let injected = false;
+      const append = eventStore.append.bind(eventStore);
+      eventStore.append = async (event) => {
+        if (
+          event.type === SessionEventType.ToolBatchComplete &&
+          ++batches === 2 &&
+          fault === "batch-event"
+        )
+          throw new Error("BATCH_EVENT_WRITE_FAILED");
+        return append(event);
+      };
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          name: "WriteLike",
+          concurrentSafe: false,
+          destructive: false,
+          needsApproval: false,
+          readOnly: false,
+          riskLevel: "medium",
+          sideEffectScope: "workspace",
+        },
+        handler: async (input: any) => {
+          fileSystemPort.files.set(input.path, "new\n");
+          return {
+            filePath: input.path,
+            originalFile: "old\n",
+            content: "new\n",
+            type: "update",
+            structuredPatch: [
+              { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] },
+            ],
+          };
+        },
+      });
+      const modelFactory = createTestModelFactory({
+        async generateText() {
+          calls++;
+          if (calls === 3 && fault === "stop-summary-compute")
+            abort.abort(new Error("stop requested"));
+          return {
+            finishReason: calls <= 2 ? "tool-calls" : "stop",
+            text: calls <= 2 ? "" : "done",
+            toolCalls:
+              calls <= 2
+                ? [
+                    {
+                      id: `write-${calls}`,
+                      name: "WriteLike",
+                      input: { path: calls === 1 ? "/work/a" : "/work/b" },
+                    },
+                  ]
+                : [],
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          };
+        },
+      });
+      const compute = vi.spyOn(turnFileChanges, "buildTurnFileChangeSummary");
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore,
+          sessionStore,
+          fileSystemPort,
+          toolRegistry: registry,
+          modelFactory,
+          logger,
+          eventSink: {
+            onSessionEvent(event) {
+              if (
+                fault.endsWith("summary-compute") &&
+                event.type === SessionEventType.TurnComplete &&
+                !injected
+              ) {
+                injected = true;
+                compute.mockImplementationOnce(() => {
+                  throw new Error("SUMMARY_COMPUTE_FAILED");
+                });
+              }
+            },
+          },
+        },
+      );
+      try {
+        const running = runtime.executeTurn("write a then b", undefined, {
+          abortSignal: abort.signal,
+        });
+        if (fault === "batch-event") await expect(running).rejects.toBeDefined();
+        else if (fault === "stop-summary-compute")
+          await expect(running).rejects.toMatchObject({ type: CoreErrorType.TurnCancelled });
+        else await expect(running).resolves.toMatchObject({ response: "done" });
+        const events = await eventStore.getEvents(sessionId);
+        const turnId = events.find((e) => e.type === SessionEventType.TurnStarted)!.turnId!;
+        if (fault.endsWith("summary-compute")) {
+          expect(injected).toBe(true);
+          expect(logger.warn).toHaveBeenCalledWith(
+            "Failed to publish file change settlement",
+            expect.objectContaining({ event: "file_change_summary.publish.failed" }),
+          );
+          await expect(runtime.executeTurn("next message")).resolves.toMatchObject({
+            response: "done",
+          });
+          return;
+        }
+        if (fault === "batch-event") {
+          expect(
+            events.find((e) => e.type === SessionEventType.WorkspaceFileChangeSummary)?.payload,
+          ).toMatchObject({
+            files: 2,
+            version: 2,
+            items: expect.arrayContaining([
+              expect.objectContaining({ path: "/work/b", checkpointMissing: true }),
+            ]),
+          });
+          expect(
+            (await runtime.previewWorkspaceFileRewind({ targetTurnId: turnId })).canApply,
+          ).toBe(false);
+          expect((await runtime.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+            false,
+          );
+        }
+        const read = sessionStore.sessionEntries.bind(sessionStore);
+        sessionStore.sessionEntries = async (input) => {
+          if (fault === "summary-read" && input.type === "runtime/file_change_summary")
+            throw new Error("SUMMARY_READ_FAILED");
+          return read(input);
+        };
+        const cold = createTestAgentRuntime(
+          sessionId,
+          { mode: "yolo", workingDirectory: "/work" },
+          {
+            artifactStore,
+            eventStore: createTestSessionEventStore(),
+            sessionStore,
+            fileSystemPort,
+            toolRegistry: registry,
+            modelFactory,
+            logger,
+          },
+        );
+        await cold.resumeFromStore();
+        expect((await cold.previewWorkspaceFileRewind({ targetTurnId: turnId })).canApply).toBe(
+          false,
+        );
+        expect((await cold.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(false);
+        expect(Object.fromEntries(fileSystemPort.files)).toEqual({
+          "/work/a": "new\n",
+          "/work/b": "new\n",
+        });
+        if (fault === "summary-read")
+          await expect(cold.executeTurn("continue after resume")).resolves.toMatchObject({
+            response: "done",
+          });
+      } finally {
+        compute.mockRestore();
+      }
+    },
+  );
+
+  it.each(["stop", "events", "io-before", "io-after", "io-unknown"] as const)(
+    "retains in-flight file IO before %s settlement",
+    async (fault) => {
+      const { writeToolEntry } = await import("../src/tool/handlers/write.js");
+      const sessionId = createSessionId(`inflight-${fault}`);
+      const eventStore = createTestSessionEventStore();
+      const sessionStore = new RecordingSessionStore();
+      const artifactStore = new RecordingArtifactStore();
+      const fs = new MemoryFileSystem({});
+      const registry = createToolRegistry();
+      registry.register(writeToolEntry);
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const write = fs.writeTextFile.bind(fs);
+      const read = fs.readTextFile.bind(fs);
+      let ioFailed = false;
+      fs.readTextFile = async (request) => {
+        if (ioFailed && fault === "io-unknown" && request.path === "/work/b")
+          throw new Error("READ_BACK_FAILED");
+        return read(request);
+      };
+      fs.writeTextFile = async (request) => {
+        if (request.path === "/work/b") {
+          entered();
+          await gate;
+        }
+        if (request.path === "/work/b" && fault === "io-before") throw new Error("BEFORE_WRITE");
+        const result = await write(request);
+        if (request.path === "/work/b" && (fault === "io-after" || fault === "io-unknown")) {
+          ioFailed = true;
+          throw new Error("AFTER_WRITE");
+        }
+        return result;
+      };
+      const append = eventStore.append.bind(eventStore);
+      eventStore.append = async (event) => {
+        if (
+          fault === "events" &&
+          (event.payload as any).toolCallId === "write-2" &&
+          [SessionEventType.ToolCallResult, SessionEventType.ToolCallError].includes(
+            event.type as any,
+          )
+        )
+          throw new Error("TOOL_EVENT_FAILED");
+        return append(event);
+      };
+      let calls = 0;
+      const modelFactory = createTestModelFactory({
+        async generateText() {
+          calls++;
+          return {
+            finishReason: calls <= 2 ? "tool-calls" : "stop",
+            text: calls <= 2 ? "" : "done",
+            toolCalls:
+              calls <= 2
+                ? [
+                    {
+                      id: `write-${calls}`,
+                      name: "Write",
+                      input: { file_path: calls === 1 ? "/work/a" : "/work/b", content: "new\n" },
+                    },
+                  ]
+                : [],
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          };
+        },
+      });
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          eventStore,
+          sessionStore,
+          artifactStore,
+          fileSystemPort: fs,
+          toolRegistry: registry,
+          modelFactory,
+        },
+      );
+      const abort = new AbortController();
+      let settled = false;
+      const running = runtime
+        .executeTurn("write a then b", undefined, { abortSignal: abort.signal })
+        .then(
+          (result) => {
+            settled = true;
+            return { result };
+          },
+          (error) => {
+            settled = true;
+            return { error };
+          },
+        );
+      await started;
+      if (fault === "stop") abort.abort(new Error("user stop during write"));
+      // 让取消路径运行，不用墙钟延时猜测 IO 状态。
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const settledBeforeIO = settled;
+      release();
+      const outcome = await running;
+      expect(settledBeforeIO).toBe(false);
+      expect(outcome).toHaveProperty(fault.startsWith("io-") ? "result" : "error");
+      const events = await eventStore.getEvents(sessionId);
+      const turnId = events.find((e) => e.type === SessionEventType.TurnStarted)!.turnId!;
+      expect(
+        events.find((e) => e.type === SessionEventType.WorkspaceFileChangeSummary)?.payload,
+      ).toMatchObject({
+        files: fault === "io-before" ? 1 : 2,
+        version: fault === "io-before" ? 1 : 2,
+      });
+      const cold = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          eventStore: createTestSessionEventStore(),
+          sessionStore,
+          artifactStore,
+          fileSystemPort: fs,
+          modelFactory,
+        },
+      );
+      await cold.resumeFromStore();
+      for (const target of [runtime, cold]) {
+        const preview = await target.previewWorkspaceFileRewind({ targetTurnId: turnId });
+        expect(preview.canApply).toBe(fault !== "events" && fault !== "io-unknown");
+        if (fault === "stop")
+          expect(preview.safeFiles.map((file) => file.path).sort()).toEqual(["/work/a", "/work/b"]);
+        else if (fault === "events" || fault === "io-unknown")
+          expect((await target.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+            false,
+          );
+      }
+      expect(Object.fromEntries(fs.files)).toEqual(
+        fault === "io-before" ? { "/work/a": "new\n" } : { "/work/a": "new\n", "/work/b": "new\n" },
+      );
+      if (fault === "stop") {
+        expect((await cold.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(true);
+        expect(fs.files.size).toBe(0);
+      }
+      await expect(runtime.executeTurn("next turn")).resolves.toMatchObject({ response: "done" });
+      expect((runtime as any).currentTurnFileChanges.size).toBe(0);
+    },
+  );
+
+  it.each(["Write", "Edit", "ApplyPatch"] as const)(
+    "does not claim external changes after rejected %s writes",
+    async (tool) => {
+      const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { createNodeFileSystemAdapter } = await import("../../adapters/src/fs/index.js");
+      const { writeToolEntry } = await import("../src/tool/handlers/write.js");
+      const { editToolEntry } = await import("../src/tool/handlers/edit.js");
+      const { readToolEntry } = await import("../src/tool/handlers/read.js");
+      for (const fault of ["stale", "unknown"] as const) {
+        const dir = await mkdtemp(join(tmpdir(), "external-write-"));
+        try {
+          const path = join(dir, "a.txt");
+          await writeFile(path, "original\n");
+          const fs = createNodeFileSystemAdapter();
+          const write = fs.writeTextFile.bind(fs);
+          let rejected = false;
+          fs.writeTextFile = async (request) => {
+            if (!rejected) {
+              rejected = true;
+              await writeFile(path, "external change\n");
+              if (fault === "unknown") throw new Error("UNKNOWN_COMMIT_POINT");
+            }
+            return write(request);
+          };
+          const eventStore = createTestSessionEventStore();
+          const sessionStore = new RecordingSessionStore();
+          const artifactStore = new RecordingArtifactStore();
+          const registry = createToolRegistry();
+          for (const entry of [readToolEntry, writeToolEntry, editToolEntry, applyPatchToolEntry])
+            registry.register(entry);
+          const sessionId = createSessionId(`external-${tool}-${fault}`);
+          let calls = 0;
+          const runtime = createTestAgentRuntime(
+            sessionId,
+            { mode: "yolo", workingDirectory: dir },
+            {
+              eventStore,
+              sessionStore,
+              artifactStore,
+              fileSystemPort: fs,
+              toolRegistry: registry,
+              modelFactory: createTestModelFactory({
+                async generateText() {
+                  calls++;
+                  const input =
+                    tool === "ApplyPatch"
+                      ? {
+                          patch_text:
+                            "*** Begin Patch\n*** Update File: a.txt\n@@\n-original\n+agent\n*** End Patch",
+                        }
+                      : tool === "Edit"
+                        ? { file_path: path, old_string: "original", new_string: "agent" }
+                        : { file_path: path, content: "agent\n" };
+                  return {
+                    finishReason: calls <= 2 ? "tool-calls" : "stop",
+                    text: calls <= 2 ? "" : "done",
+                    toolCalls:
+                      calls <= 2
+                        ? [
+                            {
+                              id: `call-${calls}`,
+                              name: calls === 1 ? "Read" : tool,
+                              input: calls === 1 ? { file_path: path } : input,
+                            },
+                          ]
+                        : [],
+                    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                  };
+                },
+              }),
+            },
+          );
+          await runtime.executeTurn("read then edit");
+          expect(rejected).toBe(true);
+          const events = await eventStore.getEvents(sessionId);
+          const turnId = events.find((e) => e.type === SessionEventType.TurnStarted)!.turnId!;
+          if (fault === "stale") expect(await runtime.listWorkspaceCheckpoints()).toHaveLength(0);
+          const cold = createTestAgentRuntime(
+            sessionId,
+            { mode: "yolo", workingDirectory: dir },
+            {
+              eventStore: createTestSessionEventStore(),
+              sessionStore,
+              artifactStore,
+              fileSystemPort: fs,
+            },
+          );
+          await cold.resumeFromStore();
+          for (const target of [runtime, cold]) {
+            expect(
+              (await target.previewWorkspaceFileRewind({ targetTurnId: turnId })).canApply,
+            ).toBe(false);
+            expect((await target.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+              false,
+            );
+            expect(await readFile(path, "utf8")).toBe("external change\n");
+          }
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it.each(["delete", "move", "overwrite", "compensate"] as const)(
+    "restores original file bytes after %s",
+    async (operation) => {
+      const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { createNodeFileSystemAdapter } = await import("../../adapters/src/fs/index.js");
+      const { default: iconv } = await import("iconv-lite");
+      for (const encoding of ["utf8", "gbk"] as const)
+        for (const coldStart of [false, true]) {
+          const dir = await mkdtemp(join(tmpdir(), "rewind-format-"));
+          try {
+            const a = join(dir, "a.txt"),
+              b = join(dir, "b.txt");
+            const beforeA = iconv.encode("你好世界\r\n", encoding);
+            const beforeB = iconv.encode(
+              operation === "overwrite" ? "新的正文\r\n" : "目标正文\r\n",
+              encoding === "utf8" ? "gbk" : "utf8",
+            );
+            await writeFile(a, beforeA);
+            if (operation === "overwrite" || operation === "compensate")
+              await writeFile(b, beforeB);
+            const sessionId = createSessionId(`format-${operation}-${encoding}-${coldStart}`);
+            const eventStore = createTestSessionEventStore(),
+              sessionStore = new RecordingSessionStore(),
+              artifactStore = new RecordingArtifactStore();
+            const fs = createNodeFileSystemAdapter();
+            const registry = createToolRegistry();
+            registry.register(applyPatchToolEntry);
+            let calls = 0;
+            const patch =
+              operation === "delete"
+                ? "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch"
+                : "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-你好世界\n+新的正文\n*** End Patch";
+            const runtime = createTestAgentRuntime(
+              sessionId,
+              { mode: "yolo", workingDirectory: dir },
+              {
+                eventStore,
+                sessionStore,
+                artifactStore,
+                fileSystemPort: fs,
+                toolRegistry: registry,
+                modelFactory: createTestModelFactory({
+                  async generateText() {
+                    calls++;
+                    return {
+                      finishReason: calls === 1 ? "tool-calls" : "stop",
+                      text: calls === 1 ? "" : "done",
+                      toolCalls:
+                        calls === 1
+                          ? [{ id: "patch-1", name: "ApplyPatch", input: { patch_text: patch } }]
+                          : [],
+                      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    };
+                  },
+                }),
+              },
+            );
+            await runtime.executeTurn("apply patch");
+            const events = await eventStore.getEvents(sessionId);
+            const turnId = events.find((e) => e.type === SessionEventType.TurnStarted)!.turnId!;
+            const target = coldStart
+              ? createTestAgentRuntime(
+                  sessionId,
+                  { mode: "yolo", workingDirectory: dir },
+                  {
+                    eventStore: createTestSessionEventStore(),
+                    sessionStore,
+                    artifactStore,
+                    fileSystemPort: fs,
+                  },
+                )
+              : runtime;
+            if (coldStart) await target.resumeFromStore();
+            const afterB = operation !== "delete" ? await readFile(b) : undefined;
+            if (operation === "compensate") {
+              const write = fs.writeTextFile.bind(fs);
+              let writes = 0;
+              fs.writeTextFile = async (request) => {
+                if (++writes === 2) throw new Error("SECOND_RESTORE_FAILED");
+                return write(request);
+              };
+            }
+            const result = await target.applyWorkspaceFileRewind({ targetTurnId: turnId });
+            expect(result.applied).toBe(operation !== "compensate");
+            if (operation === "compensate") {
+              await expect(readFile(a)).rejects.toMatchObject({ code: "ENOENT" });
+              expect(await readFile(b)).toEqual(afterB);
+            } else {
+              expect(await readFile(a)).toEqual(beforeA);
+              if (operation === "overwrite") expect(await readFile(b)).toEqual(beforeB);
+              else if (operation === "move")
+                await expect(readFile(b)).rejects.toMatchObject({ code: "ENOENT" });
+            }
+          } finally {
+            await rm(dir, { recursive: true, force: true });
+          }
+        }
+    },
+  );
+
+  it.each(["artifact", "event", "durable"] as const)(
+    "blocks partial rewind after %s checkpoint failure",
+    async (failurePoint) => {
+      for (const ending of [
+        "complete",
+        "stop",
+        "model-error",
+        "summary-error",
+        "stop-summary-error",
+        "model-error-summary-error",
+      ] as const)
+        for (const failAt of [1, 2])
+          for (const samePath of [false, true]) {
+            const sessionId = createSessionId(`partial-${failurePoint}-${failAt}`);
+            const eventStore = createTestSessionEventStore();
+            const artifactStore = new RecordingArtifactStore();
+            const sessionStore = new RecordingSessionStore();
+            const fileSystemPort = new MemoryFileSystem({ "/work/a": "old\n", "/work/b": "old\n" });
+            const abortController = new AbortController();
+            const published: SessionEvent[] = [];
+            const logger = {
+              debug: vi.fn(),
+              info: vi.fn(),
+              warn: vi.fn(),
+              error: vi.fn(),
+              child() {
+                return this;
+              },
+            };
+            let attempts = 0;
+            const failCheckpoint = () => {
+              if (ending.startsWith("stop"))
+                abortController.abort(new Error("stop during checkpoint"));
+              throw new Error("E2E_CHECKPOINT_FAILURE");
+            };
+            const append = eventStore.append.bind(eventStore);
+            const write = artifactStore.writeToolResultArtifact.bind(artifactStore);
+            eventStore.append = async (event) => {
+              if (
+                failurePoint === "event" &&
+                event.type === SessionEventType.CheckpointCreated &&
+                ++attempts === failAt
+              )
+                failCheckpoint();
+              return append(event);
+            };
+            artifactStore.writeToolResultArtifact = async (...args) => {
+              if (failurePoint === "artifact" && ++attempts === failAt) failCheckpoint();
+              return write(...args);
+            };
+            const save = sessionStore.saveSessionEntry.bind(sessionStore);
+            sessionStore.saveSessionEntry = async (entry) => {
+              if (ending.endsWith("summary-error") && entry.type === "runtime/file_change_summary")
+                throw new Error("SUMMARY_WRITE_FAILURE");
+              if (
+                failurePoint === "durable" &&
+                entry.type === "runtime/workspace_checkpoint" &&
+                ++attempts === failAt
+              )
+                failCheckpoint();
+              return save(entry);
+            };
+            const registry = createToolRegistry();
+            registry.register({
+              inputSchema: {},
+              metadata: {
+                name: "WriteLike",
+                concurrentSafe: false,
+                destructive: false,
+                needsApproval: false,
+                readOnly: false,
+                riskLevel: "medium",
+                sideEffectScope: "workspace",
+              },
+              handler: async (input: any) => {
+                const before = fileSystemPort.files.get(input.path)!;
+                const after = before === "old\n" ? "new\n" : "newer\n";
+                fileSystemPort.files.set(input.path, after);
+                return {
+                  filePath: input.path,
+                  originalFile: before,
+                  content: after,
+                  type: "update",
+                  structuredPatch: [
+                    { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] },
+                  ],
+                };
+              },
+            });
+            let calls = 0;
+            const runtime = createTestAgentRuntime(
+              sessionId,
+              { mode: "yolo", workingDirectory: "/work" },
+              {
+                artifactStore,
+                logger,
+                eventSink: {
+                  onSessionEvent(event) {
+                    published.push(event);
+                  },
+                },
+                eventStore,
+                sessionStore,
+                fileSystemPort,
+                toolRegistry: registry,
+                modelFactory: createTestModelFactory({
+                  async generateText() {
+                    calls++;
+                    if (ending.startsWith("model-error") && calls > 2)
+                      throw new Error("MODEL_FAILURE");
+                    return {
+                      finishReason: calls <= 2 ? "tool-calls" : "stop",
+                      text: calls <= 2 ? "" : "done",
+                      toolCalls:
+                        calls <= 2
+                          ? [
+                              {
+                                id: `write-${calls}`,
+                                name: "WriteLike",
+                                input: { path: calls === 1 || samePath ? "/work/a" : "/work/b" },
+                              },
+                            ]
+                          : [],
+                      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    };
+                  },
+                }),
+              },
+            );
+            const running = runtime.executeTurn("write both", undefined, {
+              abortSignal: abortController.signal,
+            });
+            if (ending.startsWith("stop") || ending.startsWith("model-error"))
+              await expect(running).rejects.toBeDefined();
+            else await expect(running).resolves.toMatchObject({ response: "done" });
+            if (ending.endsWith("summary-error"))
+              expect(logger.warn).toHaveBeenCalledWith(
+                "Failed to persist file change settlement",
+                expect.objectContaining({ event: "file_change_summary.persist.failed" }),
+              );
+            const events = await eventStore.getEvents(sessionId);
+            const turnId = events.find((e) => e.type === SessionEventType.TurnStarted)!.turnId!;
+            const preview = await runtime.previewWorkspaceFileRewind({ targetTurnId: turnId });
+            expect(preview.canApply).toBe(false);
+            expect(preview.unsafeFiles).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  path: failAt === 1 || samePath ? "/work/a" : "/work/b",
+                  reason: "checkpoint_unreadable",
+                }),
+              ]),
+            );
+            expect((await runtime.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+              false,
+            );
+            expect(Object.fromEntries(fileSystemPort.files)).toEqual(
+              ending.startsWith("stop") && failAt === 1
+                ? { "/work/a": "new\n", "/work/b": "old\n" }
+                : samePath
+                  ? { "/work/a": "newer\n", "/work/b": "old\n" }
+                  : { "/work/a": "new\n", "/work/b": "new\n" },
+            );
+            if (ending === "complete" || ending === "summary-error") {
+              expect(
+                published.some(
+                  (e) =>
+                    e.type === SessionEventType.ModelComplete && (e.payload as any).fileChanges,
+                ),
+              ).toBe(true);
+              const final = events.filter((e) => e.type === SessionEventType.ModelComplete).at(-1)!
+                .payload as any;
+              expect(
+                final.fileChanges.items.find(
+                  (item: any) => item.path === (failAt === 1 || samePath ? "/work/a" : "/work/b"),
+                ),
+              ).toMatchObject({ checkpointMissing: true });
+            }
+            const coldEvents = createTestSessionEventStore();
+            const cold = createTestAgentRuntime(
+              sessionId,
+              { mode: "yolo", workingDirectory: "/work" },
+              {
+                artifactStore,
+                eventStore: coldEvents,
+                sessionStore,
+                fileSystemPort,
+                toolRegistry: registry,
+              },
+            );
+            await restoreWorkspaceCheckpointEntries(
+              cold as never,
+              { traceId: createTraceId("cold"), sessionId } as never,
+            );
+            expect(
+              (await coldEvents.getEvents(sessionId)).filter(
+                (event) => event.type === SessionEventType.ModelComplete,
+              ),
+            ).toHaveLength(0);
+            expect((await cold.previewWorkspaceFileRewind({ targetTurnId: turnId })).canApply).toBe(
+              false,
+            );
+            expect((await cold.applyWorkspaceFileRewind({ targetTurnId: turnId })).applied).toBe(
+              false,
+            );
+            expect(Object.fromEntries(fileSystemPort.files)).toEqual(
+              ending.startsWith("stop") && failAt === 1
+                ? { "/work/a": "new\n", "/work/b": "old\n" }
+                : samePath
+                  ? { "/work/a": "newer\n", "/work/b": "old\n" }
+                  : { "/work/a": "new\n", "/work/b": "new\n" },
+            );
+          }
+    },
+  );
 
   it("adds per-turn file change summary to the final main model complete", async () => {
     const sessionId = createSessionId("runtime-file-change-summary");
@@ -11414,6 +13967,16 @@ describe("AgentRuntime tool loop", () => {
 
     await runtime.executeTurn("write twice");
     const events = await eventStore.getEvents(sessionId);
+    const checkpoints = events.filter((event) => event.type === SessionEventType.CheckpointCreated);
+    expect(
+      checkpoints.map(
+        (event) => (event.payload as { fileChanges: { version: number } }).fileChanges.version,
+      ),
+    ).toEqual([2, 2]); // 同批写入均已完成，首个 checkpoint 即反映整批真实修改。
+    expect(checkpoints.at(-1)?.sequenceNumber).toBeLessThan(
+      events.filter((event) => event.type === SessionEventType.ModelComplete).at(-1)!
+        .sequenceNumber,
+    );
     const finalModelComplete = events
       .filter((event) => event.type === SessionEventType.ModelComplete)
       .at(-1);
@@ -11437,195 +14000,223 @@ describe("AgentRuntime tool loop", () => {
     });
   });
 
-  it("adds per-turn file change summary to the final subagent model complete", async () => {
-    const sessionId = createSessionId("runtime-subagent-file-change-summary");
-    const eventStore = createTestSessionEventStore();
-    const registry = createToolRegistry();
-    const artifactStore = new RecordingArtifactStore();
-    const fileSystemPort = new MemoryFileSystem({});
-    const sessionStore = new RecordingSessionStore();
-    let modelCallCount = 0;
+  it.each([false, true])(
+    "restores subagent rewind only with settlement (storage failure: %s)",
+    async (failSettlement) => {
+      const sessionId = createSessionId("runtime-subagent-file-change-summary");
+      const eventStore = createTestSessionEventStore();
+      const registry = createToolRegistry();
+      const artifactStore = new RecordingArtifactStore();
+      const fileSystemPort = new MemoryFileSystem({});
+      const sessionStore = new RecordingSessionStore();
+      const save = sessionStore.saveSessionEntry.bind(sessionStore);
+      sessionStore.saveSessionEntry = async (entry) => {
+        if (failSettlement && entry.type === "runtime/file_change_summary")
+          throw new Error("SUMMARY_WRITE_FAILURE");
+        return save(entry);
+      };
+      let modelCallCount = 0;
 
-    registry.register({
-      inputSchema: {},
-      metadata: {
-        concurrentSafe: false,
-        destructive: false,
-        name: "WriteLike",
-        needsApproval: false,
-        readOnly: false,
-        riskLevel: "medium",
-        sideEffectScope: "workspace",
-      },
-      handler: async () => {
-        fileSystemPort.files.set("/work/src/child.ts", "child\n");
-        return {
-          content: "child\n",
-          filePath: "/work/src/child.ts",
-          originalFile: null,
-          structuredPatch: [
-            {
-              oldStart: 0,
-              oldLines: 0,
-              newStart: 1,
-              newLines: 1,
-              lines: ["+child"],
-            },
-          ],
-          type: "create",
-        };
-      },
-    });
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          concurrentSafe: false,
+          destructive: false,
+          name: "WriteLike",
+          needsApproval: false,
+          readOnly: false,
+          riskLevel: "medium",
+          sideEffectScope: "workspace",
+        },
+        handler: async () => {
+          fileSystemPort.files.set("/work/src/child.ts", "child\n");
+          return {
+            content: "child\n",
+            filePath: "/work/src/child.ts",
+            originalFile: null,
+            structuredPatch: [
+              {
+                oldStart: 0,
+                oldLines: 0,
+                newStart: 1,
+                newLines: 1,
+                lines: ["+child"],
+              },
+            ],
+            type: "create",
+          };
+        },
+      });
 
-    const runtime = createTestAgentRuntime(
-      sessionId,
-      { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
-      {
-        artifactStore,
-        eventStore,
-        fileSystemPort,
-        sessionStore,
-        toolRegistry: registry,
-        modelFactory: createTestModelFactory({
-          async generateText(request: any) {
-            modelCallCount++;
-            if (modelCallCount === 1) {
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore,
+          fileSystemPort,
+          sessionStore,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            async generateText(request: any) {
+              modelCallCount++;
+              if (modelCallCount === 1) {
+                return {
+                  finishReason: "tool-calls",
+                  providerMetadata: undefined,
+                  text: "",
+                  toolCalls: [{ id: "child-write", name: "WriteLike", input: {} }],
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                };
+              }
               return {
-                finishReason: "tool-calls",
+                finishReason: "stop",
                 providerMetadata: undefined,
-                text: "",
-                toolCalls: [{ id: "child-write", name: "WriteLike", input: {} }],
+                text: "done",
                 usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
               };
-            }
-            return {
-              finishReason: "stop",
-              providerMetadata: undefined,
-              text: "done",
-              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-            };
-          },
-        } as never),
-      },
-    );
+            },
+          } as never),
+        },
+      );
 
-    await runtime.executeTurn("write from child");
-    const events = await eventStore.getEvents(sessionId);
-    const finalModelComplete = events
-      .filter((event) => event.type === SessionEventType.ModelComplete)
-      .at(-1);
+      await runtime.executeTurn("write from child");
+      const events = await eventStore.getEvents(sessionId);
+      const finalModelComplete = events
+        .filter((event) => event.type === SessionEventType.ModelComplete)
+        .at(-1);
 
-    expect(finalModelComplete?.payload).toMatchObject({
-      fileChanges: {
-        additions: 1,
-        deletions: 0,
-        files: 1,
-        items: [
+      expect(finalModelComplete?.payload).toMatchObject({
+        fileChanges: {
+          additions: 1,
+          deletions: 0,
+          files: 1,
+          items: [
+            {
+              additions: 1,
+              deletions: 0,
+              path: "/work/src/child.ts",
+              writeCount: 1,
+            },
+          ],
+        },
+        querySource: "subagent",
+        toolCallCount: 0,
+      });
+
+      expect(sessionStore.sessionEntryRecords.get(sessionId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "runtime/workspace_checkpoint",
+            data: expect.objectContaining({
+              payload: expect.objectContaining({
+                scope: RewindScope.Workspace,
+                snapshotRef: "zcode-artifact://test/artifact-1",
+              }),
+            }),
+          }),
+        ]),
+      );
+
+      const resumedEventStore = createTestSessionEventStore();
+      const resumedRuntime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
+        {
+          artifactStore,
+          eventStore: resumedEventStore,
+          fileSystemPort,
+          sessionStore,
+          toolRegistry: createToolRegistry(),
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              throw new Error("resumed preview must not call the model");
+            },
+          } as never),
+        },
+      );
+
+      await resumedRuntime.resumeFromStore();
+      if (failSettlement) {
+        // 同一消息的旧轮次收尾不能证明本轮完整（重试/编辑可能保留消息身份）。
+        const settlement = events.find(
+          (event) => event.type === SessionEventType.WorkspaceFileChangeSummary,
+        )!;
+        await resumedEventStore.append({ ...settlement, turnId: createTurnId("previous-turn") });
+      }
+      const preview = await resumedRuntime.previewWorkspaceFileRewind({
+        targetTurnId: finalModelComplete?.turnId,
+      });
+      if (failSettlement) {
+        expect(preview.canApply).toBe(false);
+        expect(
+          (
+            await resumedRuntime.applyWorkspaceFileRewind({
+              targetTurnId: finalModelComplete?.turnId,
+            })
+          ).applied,
+        ).toBe(false);
+        expect(fileSystemPort.files.get("/work/src/child.ts")).toBe("child\n");
+        return;
+      }
+      expect(preview).toMatchObject({
+        canApply: true,
+        safeFiles: [
           {
-            additions: 1,
-            deletions: 0,
+            action: "delete",
+            operationCount: 1,
             path: "/work/src/child.ts",
-            writeCount: 1,
           },
         ],
-      },
-      querySource: "subagent",
-      toolCallCount: 0,
-    });
-
-    expect(sessionStore.sessionEntryRecords.get(sessionId)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "runtime/workspace_checkpoint",
-          data: expect.objectContaining({
-            payload: expect.objectContaining({
-              scope: RewindScope.Workspace,
-              snapshotRef: "zcode-artifact://test/artifact-1",
+        unsafeFiles: [],
+      });
+      const applied = await resumedRuntime.applyWorkspaceFileRewind({
+        targetTurnId: finalModelComplete?.turnId,
+      });
+      expect(applied.applied).toBe(true);
+      expect(fileSystemPort.files.has("/work/src/child.ts")).toBe(false);
+      expect(sessionStore.sessionEntryRecords.get(sessionId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "runtime/workspace_file_rewind",
+            data: expect.objectContaining({
+              payload: expect.objectContaining({
+                reason: "file_summary_rewind",
+                scope: RewindScope.Workspace,
+              }),
             }),
           }),
-        }),
-      ]),
-    );
+        ]),
+      );
 
-    const resumedEventStore = createTestSessionEventStore();
-    const resumedRuntime = createTestAgentRuntime(
-      sessionId,
-      { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
-      {
-        artifactStore,
-        eventStore: resumedEventStore,
-        fileSystemPort,
-        sessionStore,
-        toolRegistry: createToolRegistry(),
-        modelFactory: createTestModelFactory({
-          async generateText() {
-            throw new Error("resumed preview must not call the model");
-          },
-        } as never),
-      },
-    );
-
-    await resumedRuntime.resumeFromStore();
-    const preview = await resumedRuntime.previewWorkspaceFileRewind({
-      targetTurnId: finalModelComplete?.turnId,
-    });
-    expect(preview).toMatchObject({
-      canApply: true,
-      safeFiles: [
+      const reopenedEventStore = createTestSessionEventStore();
+      const reopenedRuntime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
         {
-          action: "delete",
-          operationCount: 1,
-          path: "/work/src/child.ts",
+          artifactStore,
+          eventStore: reopenedEventStore,
+          fileSystemPort,
+          sessionStore,
+          toolRegistry: createToolRegistry(),
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              throw new Error("reopened session must not call the model");
+            },
+          } as never),
         },
-      ],
-      unsafeFiles: [],
-    });
-    const applied = await resumedRuntime.applyWorkspaceFileRewind({
-      targetTurnId: finalModelComplete?.turnId,
-    });
-    expect(applied.applied).toBe(true);
-    expect(fileSystemPort.files.has("/work/src/child.ts")).toBe(false);
-    expect(sessionStore.sessionEntryRecords.get(sessionId)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "runtime/workspace_file_rewind",
-          data: expect.objectContaining({
-            payload: expect.objectContaining({
-              reason: "file_summary_rewind",
-              scope: RewindScope.Workspace,
-            }),
+      );
+      await reopenedRuntime.resumeFromStore();
+      expect(await reopenedEventStore.getEvents(sessionId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: SessionEventType.RewindTriggered,
+            payload: expect.objectContaining({ reason: "file_summary_rewind" }),
           }),
-        }),
-      ]),
-    );
-
-    const reopenedEventStore = createTestSessionEventStore();
-    const reopenedRuntime = createTestAgentRuntime(
-      sessionId,
-      { mode: "yolo", taskType: "subagent_child", workingDirectory: "/work" },
-      {
-        artifactStore,
-        eventStore: reopenedEventStore,
-        fileSystemPort,
-        sessionStore,
-        toolRegistry: createToolRegistry(),
-        modelFactory: createTestModelFactory({
-          async generateText() {
-            throw new Error("reopened session must not call the model");
-          },
-        } as never),
-      },
-    );
-    await reopenedRuntime.resumeFromStore();
-    expect(await reopenedEventStore.getEvents(sessionId)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: SessionEventType.RewindTriggered,
-          payload: expect.objectContaining({ reason: "file_summary_rewind" }),
-        }),
-      ]),
-    );
-  });
+        ]),
+      );
+    },
+  );
 
   it("restores the latest workspace checkpoint through /rewind latest", async () => {
     const sessionId = createSessionId("runtime-file-rewind");
@@ -11731,6 +14322,131 @@ describe("AgentRuntime tool loop", () => {
     expect(messageText(rewindNotice!)).toContain("Workspace rewind applied.");
     expect(messageText(rewindNotice!)).not.toContain("<system-reminder>");
   });
+
+  it.each(["content", "empty"])(
+    "rewinds mixed ApplyPatch deletions and moves (%s)",
+    async (kind) => {
+      const sessionId = createSessionId("runtime-patch-delete-" + kind);
+      const eventStore = createTestSessionEventStore();
+      const artifactStore = new RecordingArtifactStore();
+      const sessionStore = new RecordingSessionStore();
+      const content = kind === "empty" ? "" : "before\n";
+      const initial = {
+        "/work/b.txt": content,
+        "/work/c.txt": "source\n",
+        ...(kind === "empty" ? { "/work/d.txt": "destination\n" } : {}),
+      };
+      const fileSystemPort = new MemoryFileSystem(initial);
+      const registry = createToolRegistry();
+      registry.register(applyPatchToolEntry);
+      registry.register({
+        inputSchema: {},
+        metadata: {
+          name: "WriteLike",
+          concurrentSafe: false,
+          destructive: false,
+          needsApproval: false,
+          readOnly: false,
+          riskLevel: "medium",
+          sideEffectScope: "workspace",
+        },
+        handler: async () => {
+          fileSystemPort.files.set("/work/a.txt", "written\n");
+          return {
+            filePath: "/work/a.txt",
+            originalFile: null,
+            content: "written\n",
+            structuredPatch: [],
+            type: "create",
+          };
+        },
+      });
+      let calls = 0;
+      const runtime = createTestAgentRuntime(
+        sessionId,
+        { mode: "yolo", workingDirectory: "/work" },
+        {
+          eventStore,
+          artifactStore,
+          sessionStore,
+          fileSystemPort,
+          toolRegistry: registry,
+          modelFactory: createTestModelFactory({
+            async generateText() {
+              calls++;
+              return {
+                finishReason: calls <= 2 ? "tool-calls" : "stop",
+                text: calls <= 2 ? "" : "done",
+                toolCalls:
+                  calls === 1
+                    ? [{ id: "write-a", name: "WriteLike", input: {} }]
+                    : calls === 2
+                      ? [
+                          {
+                            id: "patch-delete",
+                            name: "ApplyPatch",
+                            input: {
+                              patch_text:
+                                "*** Begin Patch\n*** Delete File: b.txt\n*** Update File: c.txt\n*** Move to: d.txt\n@@\n-source\n+moved\n*** End Patch",
+                            },
+                          },
+                        ]
+                      : [],
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          }),
+        },
+      );
+      await runtime.executeTurn("write, delete and move");
+      expect(fileSystemPort.files.has("/work/b.txt")).toBe(false);
+      expect(fileSystemPort.files.has("/work/c.txt")).toBe(false);
+      expect(fileSystemPort.files.get("/work/d.txt")).toBe("moved\n");
+      const events = await eventStore.getEvents(sessionId);
+      const checkpoints = events.filter(
+        (event) => event.type === SessionEventType.CheckpointCreated,
+      );
+      const target = {
+        targetMessageIds: checkpoints.map(
+          (event) => (event.payload as { messageId: MessageId }).messageId,
+        ),
+      };
+      expect(await runtime.previewWorkspaceFileRewind(target)).toMatchObject({
+        canApply: true,
+        unsafeFiles: [],
+      });
+      expect(
+        events.filter((event) => event.type === SessionEventType.ModelComplete).at(-1)?.payload,
+      ).toMatchObject({
+        fileChanges: {
+          files: 4,
+          items: expect.arrayContaining([
+            expect.objectContaining({ path: "/work/b.txt", deletions: kind === "empty" ? 0 : 1 }),
+          ]),
+        },
+      });
+      const patchArtifact = JSON.parse(
+        artifactStore.requests.find((r) => r.toolName === "ApplyPatch")!.content,
+      );
+      expect(patchArtifact.files).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: "/work/b.txt", afterContent: null }),
+          expect.objectContaining({ path: "/work/c.txt", afterContent: null }),
+        ]),
+      );
+      // 外部重新创建的空文件也不是“仍已删除”，不能放宽安全校验。
+      fileSystemPort.files.set("/work/b.txt", "");
+      expect(await runtime.previewWorkspaceFileRewind(target)).toMatchObject({
+        canApply: false,
+        unsafeFiles: expect.arrayContaining([
+          expect.objectContaining({ path: "/work/b.txt", reason: "external_modified" }),
+        ]),
+      });
+      fileSystemPort.files.delete("/work/b.txt");
+      expect(await runtime.applyWorkspaceFileRewind(target)).toMatchObject({ applied: true });
+      expect(Object.fromEntries(fileSystemPort.files)).toEqual(initial);
+    },
+  );
 
   it("applies workspace file rewind for every target message in one product turn", async () => {
     const sessionId = createSessionId("runtime-file-rewind-target-message-ids");
@@ -12958,6 +15674,11 @@ describe("AgentRuntime tool loop", () => {
       (message) => message.info.source === "rewind",
     );
 
+    expect(rewindEvent?.payload).toMatchObject({
+      removedMessageIds: messages
+        .slice(messages.findIndex((message) => message.info.id === target!.info.id))
+        .map((message) => message.info.id),
+    });
     expect(rewind.response).toContain(`Rewound conversation to before message ${target!.info.id}`);
     expect(allModelText).toContain("first prompt");
     expect(allModelText).toContain("after rewind");
@@ -13262,9 +15983,12 @@ describe("AgentRuntime tool loop", () => {
     const events = await eventStore.getEvents(sessionId);
     const forkEvent = events.find((event) => event.type === SessionEventType.SessionForked);
     const child = sessionStore.createdSessions.find((session) => session.parentID === sessionId);
+    // 模型专用公告不属于可见对话结构，与 agent listing 一样排除。
     const childMessages = child
       ? (await sessionStore.messages({ sessionID: child.id })).filter(
-          (message) => message.info.source !== "agent_listing_delta",
+          (message) =>
+            message.info.source !== "agent_listing_delta" &&
+            message.info.semantics?.kind !== "system_reminder",
         )
       : [];
     const visibleChildText = childMessages
@@ -13276,13 +16000,15 @@ describe("AgentRuntime tool loop", () => {
       .map(messageText)
       .join("\n");
 
-    expect(fork.response).toContain("copied 5 messages");
+    // 复制数包含首轮持久化的 environment、model、date 公告，fork 后无需重新宣告。
+    expect(fork.response).toContain("copied 8 messages");
     // Bugfix 回归：fork 历史包含目标回合，工作区必须保留该回合的产出，
     // 不能恢复目标回合自身 checkpoint 的 beforeContent。
     expect(fileSystemPort.files.get("/work/src/demo.ts")).toBe("export const value = 2;\n");
     expect(fork.targetMessageId).toBe(editedAssistants[0]!.info.id);
     expect(forkEvent?.payload).toMatchObject({
-      forkPoint: 5,
+      // 与复制数一致，含 environment、model、date 公告。
+      forkPoint: 8,
       targetMessageId: editedAssistants[0]!.info.id,
       restoredFileCount: 0,
     });
@@ -13394,12 +16120,16 @@ describe("AgentRuntime tool loop", () => {
       source: "agent_listing_delta",
       agentListingDelta: { addedTypes: ["Explore", "general-purpose"] },
     });
+    // 模型专用公告不属于可见对话结构，与 agent listing 一样排除。
     const childMessages = allChildMessages.filter(
-      (message) => message.info.source !== "agent_listing_delta",
+      (message) =>
+        message.info.source !== "agent_listing_delta" &&
+        message.info.semantics?.kind !== "system_reminder",
     );
 
     expect(fork).toMatchObject({
-      copiedMessageCount: 4,
+      // 用户输入、environment、model、agent listing、date 公告与两条 assistant 消息。
+      copiedMessageCount: 7,
       parentSessionId: sessionId,
       targetMessageId: target!.info.id,
       restoredFiles: [],
@@ -14349,8 +17079,6 @@ class RecordingSessionStore implements SessionStorePort {
   async upsertTurnUsage(): Promise<void> {}
 
   async upsertToolUsage(): Promise<void> {}
-
-  async pruneUsage(): Promise<void> {}
 
   async getSession(sessionID: SessionId): Promise<SessionInfo | null> {
     return this.sessions.get(sessionID) ?? null;

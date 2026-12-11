@@ -3,7 +3,7 @@
  * lint 上限；传输、鉴权与状态依赖经参数对象注入，分支顺序与错误码同既有路由
  * （Host 头 → Bearer → 业务校验 → dispatch），行为语义与 send/create 分支一致。 */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { modelSelectionSchema, type LocalTaskApiRequestOp } from "@zcode/shared";
+import { modelSelectionSchema, type LocalTaskApiHttpOp } from "@zcode/shared";
 import type { ClientRequestIdDedup } from "./localTaskApiClientRequestId.js";
 import { isRecord, sendJson, validateClientRequestId } from "./localTaskApiHttpUtil.js";
 
@@ -17,13 +17,13 @@ export interface LocalTaskApiModelRouteDeps {
   dispatchOp: (
     res: ServerResponse,
     workspacePath: string,
-    op: LocalTaskApiRequestOp,
+    op: LocalTaskApiHttpOp,
     options?: { rememberTask?: { taskId: string; workspacePath: string } },
   ) => Promise<void>;
   dispatcher: {
     dispatch: (
       workspacePath: string,
-      op: LocalTaskApiRequestOp,
+      op: LocalTaskApiHttpOp,
     ) => Promise<{ status: number; body: unknown }>;
   };
   clientRequestIdDedup: ClientRequestIdDedup;
@@ -100,7 +100,7 @@ export async function handleSetModelRoute(
   const workspacePath = deps.resolveTaskWorkspace(res, taskId, providedWorkspace);
   if (workspacePath === null) return;
   const wasOwned = deps.taskWorkspaceByTaskId.has(taskId);
-  const op: LocalTaskApiRequestOp = {
+  const op: LocalTaskApiHttpOp = {
     kind: "setModel",
     workspacePath,
     taskId,

@@ -9,15 +9,34 @@ import type {
 import {
   appSettingsPatchSchema,
   appSettingsSchema,
+  DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE,
   formatLogPrefix,
   formatZodError,
+  hasLegacyIncompatiblePersistedLocale,
+  toPersistedSettingsLocaleFields,
+  USER_INSTRUCTIONS_MAX_BYTES,
+  USER_INSTRUCTIONS_TOO_LARGE_ERROR_CODE,
 } from "@zcode/shared";
+import { atomicWritePrivateTextFile } from "@zcode/shared/node";
 import type { ISettingService, WorkspaceSettingsProjection } from "./setting.js";
 import { normalizeSettingsPatch } from "#src/setting/normalizeSettingsPatch.js";
-import { copyDataDirectory, getDataBaseDir, validateDataBaseDirTarget } from "../paths.js";
+import {
+  CorruptDataDirectoryTarget,
+  copyDataDirectory,
+  getAgentUserInstructionsFilePath,
+  getDataBaseDir,
+  validateDataBaseDirTarget,
+  verifyDataDirectoryMigrationOnStartup,
+} from "#src/paths.js";
 import { isEffectiveDevelopmentNodeEnv } from "../runtime-tools/nodeEnv.js";
 import { maybeThrowInjectedFsFault } from "../fs/fsFaultInjection.js";
-import { atomicWriteText, withAtomicFileLock } from "../fs/atomicFileUtils.js";
+import {
+  atomicWriteText,
+  withAtomicFileLock,
+  type AtomicWriteTextOptions,
+} from "../fs/atomicFileUtils.js";
 import { withSettingsWriteQueueTimeout } from "./settingsWriteQueue.js";
 import {
   migrateLegacyAccountConnectionSettings,
@@ -49,6 +68,22 @@ function resolveUserHomeDir() {
     process.env.HOME?.trim() ||
     process.env.USERPROFILE?.trim();
   return envHome && envHome.length > 0 ? envHome : homedir();
+}
+
+function bootstrapSettingsFile(): string {
+  return join(resolveUserHomeDir(), ".zcode", "v2", "setting.json");
+}
+
+export function verifyConfiguredDataDirectoryMigrationOnStartup(
+  onCheck?: () => void,
+  onCorruptSelected?: (path: string) => Promise<void>,
+): Promise<void> {
+  return verifyDataDirectoryMigrationOnStartup(
+    getDataBaseDir(),
+    bootstrapSettingsFile(),
+    onCheck,
+    onCorruptSelected,
+  );
 }
 
 function defaultSettings(): AppSettings {
@@ -94,6 +129,9 @@ function shouldPersistSettingsMigrations(rawValue: unknown): boolean {
   return (
     // 原因：只在内存迁移仍会把磁盘上的 3 留给回滚客户端；必须走现有写锁落盘。
     raw.remoteBoundaryOnboardingVersion === 3 ||
+    // 原因：本特性开发期间内部版本把 ja-JP 等写进了旧字段 locale/localePreference；
+    // 旧版本读到会重置整份设置，所以读到就立即按新格式（旧字段降级 + uiLocale 新字段）落盘。
+    hasLegacyIncompatiblePersistedLocale(raw) ||
     (needsLegacyAccountConnectionMigration(rawValue) &&
       readIncompleteLegacyTeamConnections(rawValue).length === 0) ||
     raw.closeToTrayOnWindowsMigrationInitialized !== true ||
@@ -181,6 +219,7 @@ async function writeSettingsAt(
   shouldCommit: () => boolean = () => true,
   enterCommitPhase: () => void = () => undefined,
   commitAccountSelection = false,
+  migration?: { selectionId?: string; runRename?: AtomicWriteTextOptions["runRename"] },
 ): Promise<void> {
   const settingsDir = dirname(settingsFile);
   log("writing settings to:", settingsFile, JSON.stringify(settings));
@@ -190,7 +229,20 @@ async function writeSettingsAt(
   maybeThrowInjectedFsFault({ operation: "writeFile", path: settingsFile });
   const raw = await readLegacyAccountConnectionSettingsFile(settingsFile);
   const rollbackFields = retainLegacyAccountConnectionFields(raw);
-  const persisted = { ...rollbackFields, ...settings };
+  // 界面语言统一经 toPersistedSettingsLocaleFields 落盘：旧字段 locale/localePreference 只写中英，
+  // 真实选择写 uiLocale/uiLocalePreference，避免旧版本读到 ja-JP 等新值时重置整份设置。
+  const persisted = {
+    ...rollbackFields,
+    ...settings,
+    ...toPersistedSettingsLocaleFields(settings),
+    // 这是仅供 bootstrap 核验的提交代数，不进入 AppSettings 或 RPC。普通写入不能丢失它，
+    // 未经迁移直接修改路径时也不能把旧代数移到新路径，造成对未生效凭据的误判。
+    dataDirectorySelectionId: migration
+      ? migration.selectionId
+      : raw.dataBaseDir === settings.dataBaseDir
+        ? raw.dataDirectorySelectionId
+        : undefined,
+  };
   // 旧 Team 尚待 OAuth 补组织时，schema 的默认 {} 不是用户的新选择。
   // 普通偏好保存必须保留新字段缺席；只有迁移提交或用户显式选连接才结束旧导入。
   if (!commitAccountSelection && readIncompleteLegacyTeamConnections(raw).length > 0) {
@@ -198,6 +250,7 @@ async function writeSettingsAt(
   }
   await atomicWriteText(settingsFile, JSON.stringify(persisted, null, 2), {
     useFileLock: false,
+    runRename: migration?.runRename,
     beforeRename: () => {
       if (!shouldCommit()) {
         // 提交前超时的旧写只能清理临时文件，不能晚到 rename 覆盖新语言偏好。
@@ -213,19 +266,44 @@ export function createSettingService(): ISettingService {
   return createSettingServiceWithMigrations().service;
 }
 
+export interface SettingServiceDependencies {
+  /**
+   * Desktop Host 注入：数据目录复制后请求 Main 把系统密钥登记到目标数据根。
+   * 失败时切换中止、路径不变。Server/Web 不注入：托管密钥与路径无关，或随目录复制。
+   */
+  shareCredentialKeyWithDataRoot?: (targetBaseDir: string) => Promise<void>;
+  desktopDataDirectoryManaged?: boolean;
+}
+
 /** Host 私有迁移入口，不加入 Setting RPC；普通 get/update 从不等待 OAuth 查询。 */
-export function createSettingServiceWithMigrations(): {
+export function createSettingServiceWithMigrations(dependencies: SettingServiceDependencies = {}): {
   service: ISettingService;
   setWorkspaceProjection: (
     reader: (settings: AppSettings) => Promise<WorkspaceSettingsProjection>,
   ) => void;
+  migrateDesktopDataBaseDir: (
+    newDir: string | undefined,
+    confirmCorruptTarget?: () => Promise<boolean>,
+  ) => Promise<void>;
   prepareLegacyAccountConnections: (
     resolveOrganization: (connection: LegacyTeamConnection) => Promise<string | null>,
   ) => Promise<readonly ProviderFamilyDomain[]>;
 } {
   // 原因：每次 IO 动态读 HOME 会让旧异步投影写进后来实例的目录。
   // 在实例创建时取值，既支持测试/Host 注入，也让读取、文件锁与替换始终同源。
-  const settingsFile = join(resolveUserHomeDir(), ".zcode", "v2", "setting.json");
+  const settingsFile = bootstrapSettingsFile();
+  // 个性化指令文件与 settingsFile 同理：实例创建时取值，读取与写入始终同源。
+  const userInstructionsFile = getAgentUserInstructionsFilePath();
+  // 修复原因（评审 CR-01）：atomicWriteText 只保证单次替换完整，不保证多次保存的提交顺序；
+  // 慢 IO 下旧写的 rename 可能晚于新写落地，用旧内容覆盖已保存的新内容。个性化指令的
+  // 写入必须进程内 FIFO 排队（组件按草稿新旧顺序入队，队尾即最新内容），跨实例写入由
+  // 文件锁再兜一层；读取先排空队列，避免保存后立即重开读到旧内容。
+  let userInstructionsWriteQueue: Promise<unknown> = Promise.resolve();
+  const enqueueUserInstructionsWrite = <T>(write: () => Promise<T>): Promise<T> => {
+    const queued = userInstructionsWriteQueue.then(write, write);
+    userInstructionsWriteQueue = queued.catch(() => {});
+    return queued;
+  };
   const getSettingsFile = () => settingsFile;
   const getSettingsDir = () => dirname(settingsFile);
   const readSettingsWithMeta = () => readSettingsWithMetaAt(settingsFile);
@@ -249,6 +327,7 @@ export function createSettingServiceWithMigrations(): {
 
   const enqueueSettingsWrite = async (
     runUpdate: (shouldCommit: () => boolean, enterCommitPhase: () => void) => Promise<void>,
+    isMigration = false,
   ) => {
     const runCurrentUpdate = async () => {
       const currentGeneration = ++writeQueueGeneration;
@@ -257,14 +336,17 @@ export function createSettingServiceWithMigrations(): {
       // Main 的窗口尺寸与 Host 的远程目录会并发保存同一文件。只锁 rename 会让后写者
       // 用锁外读取的旧快照覆盖对方字段；事务必须在锁内重新读取、合并、提交。
       return withAtomicFileLock(getSettingsFile(), () =>
-        withSettingsWriteQueueTimeout(
-          (enterCommitPhase) => runUpdate(shouldCommit, enterCommitPhase),
-          () => {
-            if (writeQueueGeneration === currentGeneration) {
-              writeQueueGeneration += 1;
-            }
-          },
-        ),
+        // 迁移跨越文件复制、密钥登记和指针替换，不能由普通偏好保存超时先释放锁。
+        isMigration
+          ? runUpdate(shouldCommit, () => undefined)
+          : withSettingsWriteQueueTimeout(
+              (enterCommitPhase) => runUpdate(shouldCommit, enterCommitPhase),
+              () => {
+                if (writeQueueGeneration === currentGeneration) {
+                  writeQueueGeneration += 1;
+                }
+              },
+            ),
       );
     };
     const queued = updateQueue.then(
@@ -273,6 +355,75 @@ export function createSettingServiceWithMigrations(): {
     );
     updateQueue = queued.catch(() => {});
     await queued;
+  };
+
+  const migrateDataBaseDir = async (
+    newDir: string | undefined,
+    confirmCorruptTarget?: () => Promise<boolean>,
+  ): Promise<void> => {
+    const currentBaseDir = getDataBaseDir();
+    const dataBaseDir = newDir?.trim() || undefined;
+    const targetBaseDir = dataBaseDir ?? dirname(dirname(getSettingsDir()));
+    const validation = validateDataBaseDirTarget(targetBaseDir);
+    if (!validation.ok) {
+      // 安装器会清理旧安装目录；必须在创建迁移产物前拦截。
+      throw Object.assign(new Error(`${validation.code}: ${validation.forbiddenDir}`), {
+        code: validation.code,
+      });
+    }
+    const run = (confirmedTarget?: CorruptDataDirectoryTarget) =>
+      enqueueSettingsWrite(async (shouldCommit, enterCommitPhase) => {
+        let committing = false;
+        try {
+          await copyDataDirectory(currentBaseDir, targetBaseDir, {
+            bootstrapSettingsFile: settingsFile,
+            confirmedTarget,
+            // 修复原因（ZCT-2120723935487688704）：密钥按凭据路径登记，必须在指针提交前复制密钥。
+            prepareCommit: async () => {
+              await dependencies.shareCredentialKeyWithDataRoot?.(targetBaseDir);
+            },
+            commit: async (selectionId, runRename) => {
+              committing = true;
+              const merged = appSettingsSchema.parse({ ...(await readSettings()), dataBaseDir });
+              await writeSettingsAt(
+                settingsFile,
+                await projectSettings(merged),
+                shouldCommit,
+                enterCommitPhase,
+                false,
+                { selectionId, runRename },
+              );
+            },
+          });
+        } catch (error) {
+          if (
+            committing ||
+            error instanceof CorruptDataDirectoryTarget ||
+            (error as NodeJS.ErrnoException | undefined)?.code ===
+              DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE
+          )
+            throw error;
+          const code = DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE;
+          throw Object.assign(
+            new Error(`${code}: Data directory migration could not be verified`, { cause: error }),
+            { code },
+          );
+        }
+      }, true);
+    try {
+      await run();
+    } catch (error) {
+      if (!(error instanceof CorruptDataDirectoryTarget)) throw error;
+      // 用户确认必须在写队列及文件锁之外，不能阻塞其他设置，也不能持有源 SQLite 写锁。
+      if (await confirmCorruptTarget?.()) {
+        await run(error);
+        return;
+      }
+      const code = DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE;
+      throw Object.assign(new Error(`${code}: Target database retained`, { cause: error }), {
+        code,
+      });
+    }
   };
 
   const service: ISettingService = {
@@ -308,6 +459,9 @@ export function createSettingServiceWithMigrations(): {
     },
 
     async update(patch: Partial<AppSettings>, expectedAccountSettings): Promise<void> {
+      if (dependencies.desktopDataDirectoryManaged && Object.hasOwn(patch, "dataBaseDir")) {
+        throw new Error("Use the Desktop data directory migration command");
+      }
       const runUpdate = async (shouldCommit: () => boolean, enterCommitPhase: () => void) => {
         const validatedPatch = appSettingsPatchSchema.parse(normalizeSettingsPatch(patch));
         const current = await readSettings();
@@ -367,24 +521,55 @@ export function createSettingServiceWithMigrations(): {
     },
 
     async updateDataBaseDir(newDir: string | undefined): Promise<void> {
-      const currentBaseDir = getDataBaseDir();
-      const targetBaseDir = newDir?.trim() || homedir();
-      const validation = validateDataBaseDirTarget(targetBaseDir);
-      if (!validation.ok) {
-        // Windows 安装目录由安装器/自动更新管理，把 .zcode/v2 放进去可能在升级时被覆盖。
-        // 迁移前在 service 层拦截，避免 UI 入口变化或 RPC 调用绕过前端判断。
-        const error = new Error(`${validation.code}: ${validation.forbiddenDir}`);
-        (error as Error & { code: string }).code = validation.code;
+      if (dependencies.desktopDataDirectoryManaged) {
+        throw new Error("Use the Desktop data directory migration command");
+      }
+      await migrateDataBaseDir(newDir);
+    },
+
+    async getUserInstructions(): Promise<{ content: string; filePath: string }> {
+      // 读取等待已接纳的写入排空：保存后立即重开分区时不能把旧内容当基线。
+      await userInstructionsWriteQueue;
+      try {
+        const content = await readFile(userInstructionsFile, "utf8");
+        return { content, filePath: userInstructionsFile };
+      } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          (error as { code?: string }).code === "ENOENT"
+        ) {
+          // 文件不存在等价于未配置个性化指令，不算错误。
+          return { content: "", filePath: userInstructionsFile };
+        }
         throw error;
       }
+    },
 
-      if (currentBaseDir !== targetBaseDir) {
-        log("copying data directory from", currentBaseDir, "to", targetBaseDir);
-        await copyDataDirectory(currentBaseDir, targetBaseDir);
-        log("data directory copy done");
+    async saveUserInstructions(content: string): Promise<{ filePath: string }> {
+      // 最终校验用与 CLI 读取一致的共享常量，防止其他 RPC 调用方绕过 UI 写入超限内容
+      // （Agent 只读前 100KB，超限保存会让用户误以为全部生效）。
+      if (Buffer.byteLength(content, "utf8") > USER_INSTRUCTIONS_MAX_BYTES) {
+        const error = new Error(`user instructions exceed ${USER_INSTRUCTIONS_MAX_BYTES} bytes`);
+        (error as Error & { code: string }).code = USER_INSTRUCTIONS_TOO_LARGE_ERROR_CODE;
+        throw error;
       }
-
-      await this.update({ dataBaseDir: newDir });
+      await enqueueUserInstructionsWrite(async () => {
+        // 修复原因（评审 CR-01 回归）：acquireFileLock 以不带 recursive 的 mkdir(lockFile)
+        // 创建锁文件，父目录 ~/.zcode 不存在时会 ENOENT 抛出——建目录必须发生在取锁之前，
+        // 否则首次保存（目录尚不存在）永远失败。
+        maybeThrowInjectedFsFault({ operation: "mkdir", path: dirname(userInstructionsFile) });
+        await mkdir(dirname(userInstructionsFile), { recursive: true });
+        await withAtomicFileLock(userInstructionsFile, async () => {
+          maybeThrowInjectedFsFault({ operation: "writeFile", path: userInstructionsFile });
+          // 修复原因（评审 CR-01 权限）：atomicWriteText 的临时文件不带 mode，rename 换 inode
+          // 后会把既有 0600 文件放宽为 umask 默认（常见 0644），同机其他账号可读。
+          // 私有写入固定 0600，只会收紧不会放宽权限。
+          await atomicWritePrivateTextFile(userInstructionsFile, content);
+        });
+      });
+      return { filePath: userInstructionsFile };
     },
   };
 
@@ -392,6 +577,7 @@ export function createSettingServiceWithMigrations(): {
   let migrationComplete = false;
   return {
     service,
+    migrateDesktopDataBaseDir: migrateDataBaseDir,
     setWorkspaceProjection(reader) {
       if (workspaceProjection) throw new Error("settings.workspace-projection-already-bound");
       workspaceProjection = reader;

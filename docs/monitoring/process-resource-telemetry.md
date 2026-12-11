@@ -78,6 +78,20 @@ CLI 真实读数时间 ──> 分组新读数 ──> 有界窗口；交付不�
 但文档不参与源码 import / 行数分析；文档真实缺失时仍报 `missing-module-artifact`。
 回归沿用 `checkArchitecture` 的临时模块 fixture 边界，不修改架构策略或刷新 baseline。
 
+## Main 调度延迟诊断
+
+复用现有 10 秒资源采样 timer，不新增心跳、探针、资源读数或 ARMS 事件。Main 用单调时钟计算相邻采样回调间隔减去 10 秒的超额间隔；每次回调更新锚点，超过 5 秒才计入有界的次数和最大值。
+
+借现有报告窗口（生产 5 分钟，开发/E2E 1 分钟）输出一条本地 `main_schedule_delay` JSON 汇总，包含 Main PID、异常次数及最大超额间隔；正常窗口不输出。启停清空状态，正常退出复用残窗排空，不触发新采样。
+
+```text
+现有采样 tick → 单调时间超额间隔 → count/max → 现有报告窗口 → 本地异常汇总
+```
+
+该记录只证明回调晚执行，可能包含系统休眠，不等同于连续卡死，也不定位阻塞函数。Main 卡住后直接被结束时可能无法写出。日志不参与状态同步、恢复或资源窗口计算。
+
+验收通过隔离 Electron 运行时的有界 Main 阻塞，确认超阈值汇总、下一正常窗口无重复输出及启停清零；不增加产品测试开关。
+
 ## Problem Statement
 
 产品与开发团队现在无法用一句话回答"ZCode 的哪个进程、在哪个版本、在哪类机器上占了多少 CPU 与内存，
@@ -507,7 +521,7 @@ HAVING COUNT(DISTINCT device_mid) >= 100
 - **`packages/ui` 不在范围内**：渲染进程代码起不了子进程，renderer heap 样本经 preload 桥上报。
 - **实现位置**：`scripts/ci/ci-telemetry-keyword-guard.mjs`，由 `scripts/ci/ci-repo-hygiene.mjs`
   在 CI 第一站调用（`.gitlab/ci/30-build.yml`），脚本单测在
-  `scripts/ci/ci-telemetry-keyword-guard.test.mjs`（已接入 `pnpm test:unit`，含「当前仓库必须通过」
+  `scripts/ci/ci-telemetry-keyword-guard.test.mjs`（已接入 `pnpm test:engineering`，含「当前仓库必须通过」
   这条回归）。本地可直接 `node scripts/ci/ci-telemetry-keyword-guard.mjs`。
 - **所有遥测模块必须遵守**：新增或拆分的探针、来源与聚合模块都要按该命名落文件或落进 telemetry 目录，
   否则等于自动脱离门禁。
@@ -741,8 +755,8 @@ HAVING COUNT(DISTINCT device_mid) >= 100
 [prt-host]: ../../packages/desktop/test/hostSelfResourceTelemetry.test.ts
 [prt-renderer]: ../../packages/ui/test/memoryDiagnostics.test.ts
 [prt-scheduler]: ../../packages/desktop/test/schedulerResourceTelemetry.test.ts
-[prt-e2e]: ../../packages/desktop/test/e2e/process-resource-telemetry-roles.test.ts
-[prt-windows]: ../../packages/desktop/test/e2e/windows-agent-metric-probe-absence.test.ts
+[prt-e2e]: ../../packages/desktop/test/e2e/resource-manager/telemetry/process-resource-telemetry-roles.test.ts
+[prt-windows]: ../../packages/desktop/test/e2e/resource-manager/telemetry/windows-agent-metric-probe-absence.test.ts
 [prt-compat]: ../../packages/services/test/zcodeAgentService.resourceTelemetry.test.ts
 [prt-contract]: ../../packages/shared/test/processResourceTelemetry.test.ts
 [prt-remote]: ../../packages/desktop/test/hostServiceResourceTelemetry.test.ts

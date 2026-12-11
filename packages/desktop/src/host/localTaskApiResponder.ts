@@ -1,11 +1,13 @@
 /* 本机任务 API 的 Host 侧应答器：Main 按 workspace 路由转发过来的请求在这里
- * 调用本 Host 的 IZCodeTaskService。九个 op 的业务语义、事件 ring buffer 与
- * 长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
-import { randomUUID } from "node:crypto";
+ * 调用本 Host 的 IZCodeTaskService。各 op（含 Main 内部的空闲回收 reclaim）的
+ * 业务语义、事件 ring buffer 与长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
+import { createHash, randomUUID } from "node:crypto";
 import { IModelSelectionService, IZCodeTaskService, type ServiceCollection } from "@zcode/services";
+import { ZCODE_AGENT_PROVIDER } from "@zcode/shared";
 import type {
   HostLocalTaskApiRequestMessage,
   HostLocalTaskApiResponseMessage,
+  LocalTaskApiHttpOp,
   ModelSelection,
 } from "@zcode/shared";
 
@@ -23,6 +25,7 @@ export type LocalTaskApiTaskService = Pick<
   | "setModel"
   | "onDynamicTaskEvent"
   | "onDynamicTaskTerminalOutcome"
+  | "releaseWorkspacePreparation"
 >;
 
 export type LocalTaskApiEvent =
@@ -47,8 +50,20 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 type LocalTaskApiEventInput = DistributiveOmit<LocalTaskApiEvent, "seq" | "at"> & { at?: number };
 
 const MAX_EVENTS_PER_TASK = 500;
+/** 已释放缓冲的 seq 高水位最多记这么多个任务（超出丢最早释放的）；丢掉的任务重建时同无高水位，
+ * 从时间纪元起编。 */
+const MAX_RELEASED_SEQ_MARKS = 10_000;
+
+/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。
+ * Main 侧 localTaskApiReclaim.ts 同名函数是同一算法（Host 的 rootDir 只含 src/host，不能共用一个文件；
+ * localTaskApiReclaim.test.ts 钉住两侧输出一致）。 */
+export function workspaceLogId(workspacePath: string): string {
+  return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
+}
 
 interface TaskEventBuffer {
+  /** 所属 workspace；空闲回收按它找出该 workspace 的全部缓冲一并释放。 */
+  workspacePath: string;
   seq: number;
   events: LocalTaskApiEvent[]; // 已按 seq 升序，超上限丢最老
   /** 挂起中的长轮询：各记自己的 after 水位，唤醒时只投递它没读过的事件。 */
@@ -56,6 +71,12 @@ interface TaskEventBuffer {
   subscriptions: Array<{ dispose(): void }>; // onDynamicTaskEvent + onDynamicTaskTerminalOutcome 的退订句柄
   /** 上一次 turn.failed 的投递时刻；1 秒内的重复 failed（流事件 + 终态）只发一次。 */
   lastFailedAt?: number;
+}
+
+interface RequestActivity {
+  inFlight: number;
+  arrivals: number;
+  reclaimChecks: number;
 }
 
 export interface LocalTaskApiResponder {
@@ -70,8 +91,8 @@ type ModelSelectionResolution =
  * 1) getView({selection}) 让服务端解析——provider/model 不存在、账号态不可用、给了不支持的档位
  *    → 400 invalid_model_selection（可判定的请求参数错误，不再落到 503）；
  * 2) reasoning-level-missing → 按 GUI 新建对话同一默认补最高档（completeNewModelSelection 的
- *    values.at(-1)，provider/src/model-selection-config.ts:58-73；GUI 调用先例
- *    useDraftConfigControl.ts:545-557）；模型无档位可补时透传原样（CLI 对无档位模型不要求）；
+ *    values.at(-1)，provider/src/model-selection-config.ts#completeNewModelSelection；GUI 调用先例
+ *    ui/src/v4/composer/useDraftConfigControl.ts#useDraftConfigControl）；模型无档位可补时透传原样（CLI 对无档位模型不要求）；
  * 3) 无 issue → 透传 effectiveSelection（服务端规范化，account-plan providerId 归一）。
  * 模型服务缺失时不阻断：透传原样交由既有路径（CLI 侧报错按 503 表现）。 */
 async function resolveModelSelectionForOp(
@@ -94,8 +115,7 @@ async function resolveModelSelectionForOp(
     const providerId = view.effectiveSelection?.providerId ?? selection.providerId;
     const spec = view.providers
       .find((p) => p.providerId === providerId)
-      ?.models.find((m) => m.modelId === selection.modelId)
-      ?.config.optionSpecs?.reasoningLevel; // 类型上必有、运行时可能缺：可选链是防御
+      ?.models.find((m) => m.modelId === selection.modelId)?.config.optionSpecs?.reasoningLevel; // 类型上必有、运行时可能缺：可选链是防御
     const defaultLevel = spec?.values?.at(-1);
     if (defaultLevel === undefined) return { ok: true, selection };
     return {
@@ -121,6 +141,147 @@ export function createLocalTaskApiResponder(deps: {
   const newUUID = deps.randomUUID ?? randomUUID;
   /** taskId → 事件缓冲；只对本 API 创建/查询过的任务缓冲事件。 */
   const buffers = new Map<string, TaskEventBuffer>();
+  /** taskId → 被释放缓冲的最后 seq：重建时从它之后接着编号，旧水位落在新缓冲起点之前即回 resync，
+   * 不会把新一轮事件当成旧水位之后的事件静默跳过。重建时取走；按释放先后有界保留。 */
+  const releasedSeqHighWater = new Map<string, number>();
+  /** 本进程已发出过的最大 seq（任何缓冲建立起点或追加事件时更新）。没有高水位的新缓冲（首次建缓冲、
+   * Host 换进程或应用重启、高水位被淘汰）从 max(当前毫秒时间, 已发出最大 seq + 1) 起编：本进程内新缓冲
+   * 无条件越过此前发出的任何编号，旧 after 必然落在新缓冲之外而回 resync；跨进程依赖系统时钟不回拨
+   * （新进程的毫秒时间大于旧进程发出的编号）。毫秒时间远小于 2^53，seq 在 JSON 中仍是安全整数。 */
+  let maxIssuedSeq = -1;
+
+  function nextSeqEpoch(): number {
+    maxIssuedSeq = Math.max(now(), maxIssuedSeq + 1);
+    return maxIssuedSeq;
+  }
+  /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
+  const reclaimingWorkspaces = new Map<string, Promise<void>>();
+  /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收），
+   * reclaimChecks 为进行中的回收判定数。三者都归零时删除条目，不长驻累积。 */
+  const requestActivity = new Map<string, RequestActivity>();
+
+  function activityOf(workspacePath: string): RequestActivity {
+    let activity = requestActivity.get(workspacePath);
+    if (!activity) {
+      activity = { inFlight: 0, arrivals: 0, reclaimChecks: 0 };
+      requestActivity.set(workspacePath, activity);
+    }
+    return activity;
+  }
+
+  function dropIdleActivity(workspacePath: string, activity: RequestActivity): void {
+    if (activity.inFlight > 0 || activity.reclaimChecks > 0) return;
+    if (requestActivity.get(workspacePath) === activity) requestActivity.delete(workspacePath);
+  }
+
+  /** reclaim op（Main 内部，FR-021）：自动打开的 workspace 空闲到点后由 Main 发来。查看中任务、
+   * 未结束任务（含等权限/输入）、判定期间的请求活动任一命中即回 busy（Main 顺延再判）；都没有则
+   * 停掉该 workspace 的 agent 进程并释放本 API 的事件缓冲，回 released。回收是 best-effort：
+   * 之后任何请求或 GUI 操作会惰性重新拉起，会话已落盘。 */
+  async function reclaimWorkspace(
+    taskService: LocalTaskApiTaskService,
+    op: Extract<HostLocalTaskApiRequestMessage["op"], { kind: "reclaim" }>,
+  ): Promise<{ outcome: "released" } | { outcome: "busy"; reason: string }> {
+    const { workspacePath } = op;
+    const ws = workspaceLogId(workspacePath);
+    const activity = activityOf(workspacePath);
+    activity.reclaimChecks += 1;
+    const arrivalsAtStart = activity.arrivals;
+    const busy = (reason: string, detail = "") => {
+      deps.log?.(`local task api: reclaim deferred ws=${ws} reason=${reason}${detail}`);
+      return { outcome: "busy" as const, reason };
+    };
+    try {
+      for (const taskId of op.viewedTaskIds) {
+        const meta = await taskService.getTaskMeta({ taskId, workspacePath }).catch(() => null);
+        if (meta) return busy("viewing");
+      }
+      const unfinished = await countUnfinishedTasks(taskService, workspacePath);
+      if (unfinished > 0) return busy("unfinished", ` unfinishedTasks=${unfinished}`);
+      if (activity.inFlight > 0 || activity.arrivals !== arrivalsAtStart) return busy("activity");
+      // 判定通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
+      // 不会撞上正在销毁的 runtime。闸覆盖「release + 释放缓冲」整段：等闸的请求重建的缓冲
+      // 与订阅不会被本次释放误删。
+      const releasing = taskService
+        .releaseWorkspacePreparation({ workspacePath, provider: ZCODE_AGENT_PROVIDER })
+        .then(() => releaseWorkspaceBuffers(workspacePath));
+      reclaimingWorkspaces.set(
+        workspacePath,
+        releasing.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      try {
+        await releasing;
+        deps.log?.(`local task api: reclaim released ws=${ws}`);
+        return { outcome: "released" };
+      } finally {
+        reclaimingWorkspaces.delete(workspacePath);
+      }
+    } catch (error) {
+      // 服务层错误文本可能带路径：替换成短标识再落日志。
+      const message = (error instanceof Error ? error.message : String(error))
+        .split(workspacePath)
+        .join(`<ws:${ws}>`);
+      deps.log?.(`local task api: reclaim auto-opened workspace failed ws=${ws}: ${message}`);
+      return { outcome: "busy", reason: "failed" };
+    } finally {
+      activity.reclaimChecks -= 1;
+      dropIdleActivity(workspacePath, activity);
+    }
+  }
+
+  /** 未结束任务数：listActiveTaskIds（sessions-index phase 非终态）为主；本 API 已缓冲的任务
+   * 另读快照，等权限/等输入（runtime.pendingPermissions / pendingElicitations）也算未结束。 */
+  async function countUnfinishedTasks(
+    taskService: LocalTaskApiTaskService,
+    workspacePath: string,
+  ): Promise<number> {
+    const unfinished = new Set(await taskService.listActiveTaskIds({ workspacePath }));
+    for (const [taskId, buffer] of buffers) {
+      if (buffer.workspacePath !== workspacePath || unfinished.has(taskId)) continue;
+      const snapshot = await taskService
+        .getTaskSnapshot({ taskId, workspacePath })
+        .catch(() => null);
+      if (
+        snapshot?.runtime?.pendingPermissions?.length ||
+        snapshot?.runtime?.pendingElicitations?.length
+      ) {
+        unfinished.add(taskId);
+      }
+    }
+    return unfinished.size;
+  }
+
+  /** 释放一个任务的流订阅与事件缓冲（终态修剪与空闲回收共用）；之后的查询懒重建。 */
+  function releaseBuffer(taskId: string, buffer: TaskEventBuffer): void {
+    for (const subscription of buffer.subscriptions) {
+      try {
+        subscription.dispose();
+      } catch {
+        // 已释放
+      }
+    }
+    buffer.subscriptions.length = 0;
+    buffer.events.length = 0;
+    // 只删自己：同 taskId 可能已懒重建出新缓冲。
+    if (buffers.get(taskId) !== buffer) return;
+    buffers.delete(taskId);
+    releasedSeqHighWater.delete(taskId);
+    releasedSeqHighWater.set(taskId, buffer.seq);
+    if (releasedSeqHighWater.size > MAX_RELEASED_SEQ_MARKS) {
+      const oldest = releasedSeqHighWater.keys().next().value;
+      if (oldest !== undefined) releasedSeqHighWater.delete(oldest);
+    }
+  }
+
+  function releaseWorkspaceBuffers(workspacePath: string): void {
+    // Map 迭代中删除当前项是安全的。
+    for (const [taskId, buffer] of buffers) {
+      if (buffer.workspacePath === workspacePath) releaseBuffer(taskId, buffer);
+    }
+  }
 
   function reply(requestId: string, ok: boolean, status: number, body: unknown): void {
     deps.post({ type: "local-task-api-response", requestId, ok, status, body });
@@ -143,6 +304,7 @@ export function createLocalTaskApiResponder(deps: {
     const buffer = buffers.get(taskId);
     if (!buffer) return;
     buffer.seq += 1;
+    if (buffer.seq > maxIssuedSeq) maxIssuedSeq = buffer.seq;
     buffer.events.push({ ...event, seq: buffer.seq, at: event.at ?? now() });
     if (buffer.events.length > MAX_EVENTS_PER_TASK) {
       buffer.events.splice(0, buffer.events.length - MAX_EVENTS_PER_TASK);
@@ -180,7 +342,13 @@ export function createLocalTaskApiResponder(deps: {
   ): TaskEventBuffer {
     const existing = buffers.get(taskId);
     if (existing) return existing;
-    const buffer: TaskEventBuffer = { seq: 0, events: [], waiters: [], subscriptions: [] };
+    const buffer: TaskEventBuffer = {
+      workspacePath,
+      seq: releasedSeqHighWater.get(taskId) ?? nextSeqEpoch(),
+      events: [],
+      waiters: [],
+      subscriptions: [],
+    };
     buffers.set(taskId, buffer);
     try {
       buffer.subscriptions.push(
@@ -212,7 +380,10 @@ export function createLocalTaskApiResponder(deps: {
             // CLI 已把 guide 请求排入引导：事件 inputId=envelope.commandId=202 应答的 commandId，
             // 与应答可对账；pendingInputId 是 "queue_<commandId>"（admission 加前缀），不相等。
             // 旧 CLI 形状无 inputId 时回落 pendingInputId 兜底。
-            appendEvent(taskId, { type: "input.steered", commandId: event.inputId ?? event.pendingInputId });
+            appendEvent(taskId, {
+              type: "input.steered",
+              commandId: event.inputId ?? event.pendingInputId,
+            });
           } else if (event.type === "turn_steer_status") {
             if (event.status === "drained") {
               appendEvent(taskId, { type: "steer.injected" });
@@ -232,18 +403,10 @@ export function createLocalTaskApiResponder(deps: {
           // 终态后延迟修剪：释放流订阅并整体移除 buffer，避免长驻进程累积每任务缓冲。
           // 修剪后再到的流事件按"无 buffer"忽略；客户端再查 events 会懒建新 buffer。
           // 同一 buffer 多次终态会排多个 timer——幂等，无害。
-          setTimeout(() => {
-            for (const subscription of buffer.subscriptions) {
-              try {
-                subscription.dispose();
-              } catch {
-                // 已释放
-              }
-            }
-            buffer.subscriptions.length = 0;
-            buffer.events.length = 0;
-            buffers.delete(taskId);
-          }, deps.terminalPruneDelayMs ?? 600_000).unref?.();
+          setTimeout(
+            () => releaseBuffer(taskId, buffer),
+            deps.terminalPruneDelayMs ?? 600_000,
+          ).unref?.();
         }),
       );
     } catch (error) {
@@ -257,6 +420,7 @@ export function createLocalTaskApiResponder(deps: {
       buffers.delete(taskId);
       throw error;
     }
+    releasedSeqHighWater.delete(taskId);
     return buffer;
   }
 
@@ -269,7 +433,9 @@ export function createLocalTaskApiResponder(deps: {
     // ZCodeTaskSnapshot["runtime"] 类型自带 pendingPermissions / pendingElicitations，直接访问。
     if (snapshot.runtime?.pendingPermissions?.length) return "waiting_permission";
     if (snapshot.runtime?.pendingElicitations?.length) return "waiting_input";
-    if ((await taskService.listActiveTaskIds({ workspacePath: op.workspacePath })).includes(op.taskId)) {
+    if (
+      (await taskService.listActiveTaskIds({ workspacePath: op.workspacePath })).includes(op.taskId)
+    ) {
       return "running";
     }
     if (snapshot.meta.status === "error") return "error";
@@ -279,7 +445,7 @@ export function createLocalTaskApiResponder(deps: {
   async function dispatch(
     taskService: LocalTaskApiTaskService,
     modelSelectionService: Pick<IModelSelectionService, "getView"> | null,
-    op: HostLocalTaskApiRequestMessage["op"],
+    op: LocalTaskApiHttpOp,
   ): Promise<{ status: number; body: unknown }> {
     if (op.kind === "create") {
       // 模型选择预检与补齐（GUI 同源默认档位）：可判定的参数错误按 400 拒绝，不落 503。
@@ -347,14 +513,21 @@ export function createLocalTaskApiResponder(deps: {
         }
       }
       // warning 按严重度只取一：首条 prompt 失败重于改名失败。
-      const warning = firstPromptFailed ? "first_prompt_failed" : renameFailed ? "rename_failed" : undefined;
+      const warning = firstPromptFailed
+        ? "first_prompt_failed"
+        : renameFailed
+          ? "rename_failed"
+          : undefined;
       return { status: 201, body: { taskId: created.taskId, ...(warning ? { warning } : {}) } };
     }
 
     if (op.kind === "send") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // 空闲任务收到 steer：CLI 空闲分支不看 delivery、直接普通起轮且不发 steer 事件——按
       // 实际去向应答 sent（拍板 r6-52 #2②），普通发送不发 guide；运行中才交 CLI guide 裁决。
@@ -408,7 +581,10 @@ export function createLocalTaskApiResponder(deps: {
     if (op.kind === "stop") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       await taskService.stopGeneration({ taskId: op.taskId, workspacePath: op.workspacePath });
       return { status: 202, body: { ok: true } };
@@ -440,23 +616,32 @@ export function createLocalTaskApiResponder(deps: {
     if (op.kind === "events") {
       // 归属校验：Main 侧外部提供的 workspacePath 在这里核实（getTaskMeta 按
       // workspace 查不到该任务即 404）；归属表命中的请求也会再走一次，成本是一次轻量 meta 读。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
-      // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态释放后的
-      // 懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：
-      // 终态释放后 seq 从 1 重新计，after>0 的旧水位只能让客户端 resync（先 GET 对账，
-      // 再从当前 nextSeq 重新跟）；after=0 即从头开始跟，无历史承诺。
+      // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态修剪或空闲回收
+      // 释放后的懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：重建的缓冲从释放时的
+      // 高水位接着编号，after 恰为高水位说明客户端没漏事件、照常跟；没有高水位的从时间纪元起编
+      // （nextSeqEpoch）。其余 after>0 的旧水位一律 resync（先 GET 对账，再从当前 nextSeq 重新跟）；
+      // after=0 即从当前 nextSeq 开始跟，无历史承诺。
       const existingBuffer = buffers.get(op.taskId);
       if (!existingBuffer) {
-        ensureSubscriptions(taskService, op.workspacePath, op.taskId);
-        if (op.after > 0) return { status: 200, body: { resync: true } };
-        return { status: 200, body: { events: [], nextSeq: 0 } };
+        const rebuilt = ensureSubscriptions(taskService, op.workspacePath, op.taskId);
+        if (op.after > 0 && op.after !== rebuilt.seq) {
+          return { status: 200, body: { resync: true } };
+        }
+        return { status: 200, body: { events: [], nextSeq: rebuilt.seq } };
       }
       const buffer = existingBuffer;
+      // 客户端水位超过当前缓冲（时钟回拨的新进程、或客户端自造水位）：无从判定，整体重同步。
+      if (op.after > buffer.seq) return { status: 200, body: { resync: true } };
       const events = buffer.events.filter((event) => event.seq > op.after);
       const nextSeq = buffer.seq;
-      // 客户端落后太多（最老事件已丢弃）→ 只能整体重同步。
-      if (op.after > 0 && buffer.events.length > 0 && op.after < buffer.events[0]!.seq - 1) {
+      // 客户端水位之后有事件已不在缓冲（最老事件已丢弃，或落在重建缓冲 / 新纪元起点之前）→ 整体重同步。
+      const firstRetainedSeq = buffer.events[0]?.seq ?? buffer.seq + 1;
+      if (op.after > 0 && op.after < firstRetainedSeq - 1) {
         return { status: 200, body: { resync: true } };
       }
       if (events.length > 0) return { status: 200, body: { events, nextSeq } };
@@ -515,20 +700,29 @@ export function createLocalTaskApiResponder(deps: {
 
     if (op.kind === "setModel") {
       // 归属校验：与 send/stop/events 同一模式（重锚定语义）。
-      const meta = await taskService.getTaskMeta({ taskId: op.taskId, workspacePath: op.workspacePath });
+      const meta = await taskService.getTaskMeta({
+        taskId: op.taskId,
+        workspacePath: op.workspacePath,
+      });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // 模型选择预检与补齐（GUI 同源默认档位）：归属校验在前，可判定的参数错误按 400 拒绝。
       const resolved = await resolveModelSelectionForOp(modelSelectionService, op.modelSelection);
       if (!resolved.ok) return { status: resolved.status, body: resolved.body };
       // 运行中允许换模型——与 GUI 一致（GUI 仅 Highspeed 卡激活时锁定，SessionPane.tsx 的
       // handleSelectModel；Highspeed 是 UI 运行态，Host 侧不可见，agent 侧拒绝时经外层 503 表现）。
-      await taskService.setModel({ taskId: op.taskId, traceId: newUUID(), modelSelection: resolved.selection });
+      await taskService.setModel({
+        taskId: op.taskId,
+        traceId: newUUID(),
+        modelSelection: resolved.selection,
+      });
       return { status: 200, body: { ok: true } };
     }
 
     // op.kind === "list"
     const tasks = await taskService.listTasks({ workspacePath: op.workspacePath });
-    const activeIds = new Set(await taskService.listActiveTaskIds({ workspacePath: op.workspacePath }));
+    const activeIds = new Set(
+      await taskService.listActiveTaskIds({ workspacePath: op.workspacePath }),
+    );
     return {
       status: 200,
       body: {
@@ -544,24 +738,44 @@ export function createLocalTaskApiResponder(deps: {
 
   return {
     async handleRequest(msg) {
-      const services = deps.getServices();
-      const taskService = services?.getOptional(IZCodeTaskService) ?? null;
-      if (!taskService) {
-        reply(msg.requestId, true, 503, { error: "unavailable_host" });
+      const op = msg.op;
+      if (op.kind === "reclaim") {
+        const taskService = deps.getServices()?.getOptional(IZCodeTaskService) ?? null;
+        if (!taskService) {
+          reply(msg.requestId, true, 503, { error: "unavailable_host" });
+          return;
+        }
+        reply(msg.requestId, true, 200, await reclaimWorkspace(taskService, op));
         return;
       }
-      const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+      // 到达即计入活动（同步、先于等回收闸）：判定中的 reclaim 据此放弃本轮。
+      const activity = activityOf(op.workspacePath);
+      activity.arrivals += 1;
+      activity.inFlight += 1;
       try {
-        const { status, body } = await dispatch(taskService, modelSelectionService, msg.op);
-        reply(msg.requestId, true, status, body);
-      } catch (error) {
-        // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
-        deps.log?.(
-          `local task api op failed (${msg.op.kind} ${msg.requestId}): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        await reclaimingWorkspaces.get(op.workspacePath);
+        const services = deps.getServices();
+        const taskService = services?.getOptional(IZCodeTaskService) ?? null;
+        if (!taskService) {
+          reply(msg.requestId, true, 503, { error: "unavailable_host" });
+          return;
+        }
+        const modelSelectionService = services?.getOptional(IModelSelectionService) ?? null;
+        try {
+          const { status, body } = await dispatch(taskService, modelSelectionService, op);
+          reply(msg.requestId, true, status, body);
+        } catch (error) {
+          // 出站只带固定文案，不外泄内部错误文本；原始错误经 log 输出一行。
+          deps.log?.(
+            `local task api op failed (${op.kind} ${msg.requestId}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          reply(msg.requestId, false, 503, { error: "unavailable_host" });
+        }
+      } finally {
+        activity.inFlight -= 1;
+        dropIdleActivity(op.workspacePath, activity);
       }
     },
   };

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "caseName": "conversation-session-subagent-respond-to-coordinator",
-  "spec": "./test/e2e/conversation-session/conversation-session-subagent-respond-to-coordinator.test.ts",
+  "spec": "./test/e2e/conversation-session/subagents/conversation-session-subagent-respond-to-coordinator.test.ts",
   "fixtures": [
     {
       "id": "incoming-text-compact-overflow",
@@ -44,13 +44,8 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "CRITICAL: Respond with TEXT ONLY",
-          "E2E_INCOMING_TEXT"
-        ],
-        "bodyExcludes": [
-          "E2E_INCOMING_TEXT_COMPACT_SUMMARY"
-        ]
+        "bodyIncludes": ["CRITICAL: Respond with TEXT ONLY", "E2E_INCOMING_TEXT"],
+        "bodyExcludes": ["E2E_INCOMING_TEXT_COMPACT_SUMMARY"]
       },
       "response": {
         "statusCode": 200,
@@ -73,13 +68,8 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TEXT_COLD:"
-        ],
-        "bodyExcludes": [
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TEXT_COLD:"],
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"]
       },
       "response": {
         "statusCode": 200,
@@ -135,13 +125,8 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "CRITICAL: Respond with TEXT ONLY",
-          "E2E_INCOMING_TOOL"
-        ],
-        "bodyExcludes": [
-          "E2E_INCOMING_TOOL_COMPACT_SUMMARY"
-        ]
+        "bodyIncludes": ["CRITICAL: Respond with TEXT ONLY", "E2E_INCOMING_TOOL"],
+        "bodyExcludes": ["E2E_INCOMING_TOOL_COMPACT_SUMMARY"]
       },
       "response": {
         "statusCode": 200,
@@ -164,13 +149,8 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TOOL_COLD:"
-        ],
-        "bodyExcludes": [
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TOOL_COLD:"],
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"]
       },
       "response": {
         "statusCode": 200,
@@ -198,10 +178,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "Generate a concise title",
-          "E2E_INCOMING_"
-        ]
+        "bodyIncludes": ["Generate a concise title", "E2E_INCOMING_"]
       },
       "response": {
         "statusCode": 200,
@@ -222,10 +199,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "Generate a concise title",
-          "E2E_SUBAGENT_RESPOND_TO_COORDINATOR"
-        ]
+        "bodyIncludes": ["Generate a concise title", "E2E_SUBAGENT_RESPOND_TO_COORDINATOR"]
       },
       "response": {
         "statusCode": 200,
@@ -249,18 +223,14 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_SUBAGENT_RESPOND_TO_COORDINATOR"
-        ],
+        "bodyIncludes": ["E2E_SUBAGENT_RESPOND_TO_COORDINATOR"],
         "bodyExcludes": [
           "Async agent launched successfully",
           "Generate a concise title",
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_SUBAGENT_RESPOND_TO_COORDINATOR"
-        ]
+        "lastUserMessageIncludes": ["E2E_SUBAGENT_RESPOND_TO_COORDINATOR"]
       },
       "response": {
         "statusCode": 200,
@@ -300,9 +270,7 @@
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageExcludes": [
-          "<task-notification>"
-        ]
+        "lastUserMessageExcludes": ["<task-notification>"]
       },
       "response": {
         "statusCode": 200,
@@ -331,10 +299,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_SUBAGENT_COORDINATOR_QUESTION_PAYLOAD",
-          "sent to its active turn"
-        ],
+        "bodyIncludes": ["E2E_SUBAGENT_COORDINATOR_QUESTION_PAYLOAD", "sent to its active turn"],
         "bodyExcludes": [
           "<subagent-message>",
           "Generate a concise title",
@@ -363,9 +328,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_SUBAGENT_CHILD_LONG_TASK"
-        ],
+        "bodyIncludes": ["E2E_SUBAGENT_CHILD_LONG_TASK"],
         "bodyExcludes": [
           "E2E_SUBAGENT_COORDINATOR_QUESTION_PAYLOAD",
           "E2E_SUBAGENT_CHILD_BASH_RELEASED",
@@ -373,9 +336,7 @@
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_SUBAGENT_CHILD_LONG_TASK"
-        ]
+        "lastUserMessageIncludes": ["E2E_SUBAGENT_CHILD_LONG_TASK"]
       },
       "response": {
         "statusCode": 200,
@@ -404,7 +365,7 @@
         "pathIncludes": "/messages",
         "bodyIncludes": [
           "E2E_SUBAGENT_CHILD_BASH_RELEASED",
-          "The coordinator sent a message while you were working:\nE2E_SUBAGENT_COORDINATOR_QUESTION",
+          "The coordinator sent a message while you were working:\nE2E_SUBAGENT_COORDINATOR_QUESTION_PAYLOAD",
           "E2E_SUBAGENT_COORDINATOR_QUESTION_PAYLOAD"
         ],
         "bodyExcludes": [
@@ -413,9 +374,7 @@
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_SUBAGENT_CHILD_BASH_RELEASED"
-        ]
+        "lastUserMessageIncludes": ["E2E_SUBAGENT_CHILD_BASH_RELEASED"]
       },
       "response": {
         "statusCode": 200,
@@ -488,9 +447,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_SUBAGENT_CONTINUED_WORK_TOOL_DONE"
-        ],
+        "bodyIncludes": ["E2E_SUBAGENT_CONTINUED_WORK_TOOL_DONE"],
         "bodyExcludes": [
           "Generate a concise title",
           "CRITICAL: Respond with TEXT ONLY",
@@ -528,12 +485,8 @@
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "<subagent-message>"
-        ],
-        "lastUserMessageExcludes": [
-          "<task-notification>"
-        ]
+        "lastUserMessageIncludes": ["<subagent-message>"],
+        "lastUserMessageExcludes": ["<task-notification>"]
       },
       "response": {
         "statusCode": 200,
@@ -550,16 +503,13 @@
         "kind": "main",
         "timingPolicy": "task-notification",
         "source": "synthetic",
-        "syntheticReason": "证明 child 最终仍通过标准 background completion notification 收口。 验证来源提示及非用户授权边界。 新轮通知完整正文只包一对 system-reminder，MCS 开关下均保持 user。"
+        "syntheticReason": "证明 child 最终仍通过标准 background completion notification 收口。 验证来源提示及非用户授权边界。 每条新轮通知各包一对 system-reminder，MCS 开关下均保持 user。"
       },
       "maxMatches": 2,
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "<task-notification>",
-          "E2E_SUBAGENT_FINAL_RESULT"
-        ],
+        "bodyIncludes": ["<task-notification>", "E2E_SUBAGENT_FINAL_RESULT"],
         "bodyExcludes": [
           "Generate a concise title",
           "CRITICAL: Respond with TEXT ONLY",
@@ -581,7 +531,7 @@
     },
     {
       "id": "upstream-subagent-response-memory-extraction-noop",
-      "description": "BG25/O18: background Main memory extraction remains non-semantic for this renderer case.",
+      "description": "BG25: background Main memory extraction remains non-semantic for this renderer case.",
       "metadata": {
         "kind": "main",
         "timingPolicy": "fast-text",
@@ -592,96 +542,13 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "You are now acting as the memory extraction subagent"
-        ]
+        "bodyIncludes": ["You are now acting as the memory extraction subagent"]
       },
       "response": {
         "statusCode": 200,
         "text": {
           "id": "upstream-e2e-subagent-response-memory-extraction-noop",
           "text": "Nothing to save."
-        }
-      }
-    },
-    {
-      "id": "upstream-task-output-card-tool-call",
-      "description": "O18: parent queries the completed background Agent with TaskOutput.",
-      "metadata": {
-        "kind": "main",
-        "timingPolicy": "fast-tool-use",
-        "source": "synthetic",
-        "syntheticReason": "复用 BG25 已完成的真实 background Agent，验证 TaskOutput display 到专属卡片的完整链路。"
-      },
-      "maxMatches": 2,
-      "match": {
-        "method": "POST",
-        "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_TASK_OUTPUT_TOOL_CARD",
-          "agentId: agent_"
-        ],
-        "bodyExcludes": [
-          "<retrieval_status>",
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY",
-          "Verify whether the active session goal"
-        ],
-        "lastUserMessageIncludes": [
-          "E2E_TASK_OUTPUT_TOOL_CARD"
-        ]
-      },
-      "response": {
-        "statusCode": 200,
-        "toolUse": {
-          "id": "toolu_e2e_task_output_card",
-          "name": "TaskOutput",
-          "input": {
-            "task_id": "{{latestAgentId}}",
-            "block": false,
-            "timeout": 0
-          }
-        }
-      }
-    },
-    {
-      "id": "upstream-task-output-card-result-consumed",
-      "description": "O18: parent consumes the completed TaskOutput result.",
-      "metadata": {
-        "kind": "main",
-        "timingPolicy": "fast-text",
-        "source": "synthetic",
-        "syntheticReason": "证明 TaskOutput 成功结果进入 provider continuation，并让专属卡片稳定收口。"
-      },
-      "maxMatches": 2,
-      "match": {
-        "method": "POST",
-        "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "toolu_e2e_task_output_card",
-          "<retrieval_status>success</retrieval_status>",
-          "<task_id>agent_",
-          "<status>completed</status>",
-          "E2E_SUBAGENT_FINAL_RESULT"
-        ],
-        "bodyExcludes": [
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY",
-          "Verify whether the active session goal"
-        ],
-        "lastUserMessageIncludes": [
-          "<retrieval_status>success</retrieval_status>",
-          "E2E_SUBAGENT_FINAL_RESULT"
-        ],
-        "lastUserMessageExcludes": [
-          "E2E_TASK_OUTPUT_TOOL_CARD_DONE"
-        ]
-      },
-      "response": {
-        "statusCode": 200,
-        "text": {
-          "id": "upstream-e2e-task-output-card-result-consumed",
-          "text": "E2E_TASK_OUTPUT_TOOL_CARD_DONE"
         }
       }
     },
@@ -698,10 +565,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "Generate a concise title",
-          "E2E_TOOL_RENDERER_ERROR_CARDS"
-        ]
+        "bodyIncludes": ["Generate a concise title", "E2E_TOOL_RENDERER_ERROR_CARDS"]
       },
       "response": {
         "statusCode": 200,
@@ -724,18 +588,14 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_TOOL_RENDERER_ERROR_CARDS"
-        ],
+        "bodyIncludes": ["E2E_TOOL_RENDERER_ERROR_CARDS"],
         "bodyExcludes": [
           "Async agent launched successfully",
           "Generate a concise title",
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_TOOL_RENDERER_ERROR_CARDS"
-        ]
+        "lastUserMessageIncludes": ["E2E_TOOL_RENDERER_ERROR_CARDS"]
       },
       "response": {
         "statusCode": 200,
@@ -769,9 +629,7 @@
           "E2E_RESPOND_ERROR_CHILD",
           "Async agent launched successfully"
         ],
-        "lastUserMessageIncludes": [
-          "Async agent launched successfully"
-        ],
+        "lastUserMessageIncludes": ["Async agent launched successfully"],
         "bodyExcludes": [
           "Generate a concise title",
           "CRITICAL: Respond with TEXT ONLY",
@@ -799,9 +657,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_RESPOND_ERROR_CHILD"
-        ],
+        "bodyIncludes": ["E2E_RESPOND_ERROR_CHILD"],
         "bodyExcludes": [
           "E2E_ERROR_CHILD_RELEASED",
           "InputValidationError: RespondToCoordinator",
@@ -809,9 +665,7 @@
           "CRITICAL: Respond with TEXT ONLY",
           "Verify whether the active session goal"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_RESPOND_ERROR_CHILD"
-        ]
+        "lastUserMessageIncludes": ["E2E_RESPOND_ERROR_CHILD"]
       },
       "response": {
         "statusCode": 200,
@@ -838,10 +692,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_RESPOND_ERROR_CHILD",
-          "E2E_ERROR_CHILD_RELEASED"
-        ],
+        "bodyIncludes": ["E2E_RESPOND_ERROR_CHILD", "E2E_ERROR_CHILD_RELEASED"],
         "bodyExcludes": [
           "InputValidationError: RespondToCoordinator",
           "Generate a concise title",
@@ -902,16 +753,13 @@
         "kind": "main",
         "timingPolicy": "task-notification",
         "source": "synthetic",
-        "syntheticReason": "让 error child 通过标准 completion notification 收口，并为后续 TaskOutput 错误 turn 建立稳定 idle 前置状态。 验证来源提示及非用户授权边界。"
+        "syntheticReason": "让 error child 通过标准 completion notification 收口，并让 parent 回到 idle。 验证来源提示及非用户授权边界。"
       },
       "maxMatches": 1,
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "<task-notification>",
-          "E2E_RESPOND_ERROR_CHILD_DONE"
-        ],
+        "bodyIncludes": ["<task-notification>", "E2E_RESPOND_ERROR_CHILD_DONE"],
         "lastUserMessageIncludes": [
           "<task-notification>",
           "E2E_RESPOND_ERROR_CHILD_DONE",
@@ -933,80 +781,6 @@
       }
     },
     {
-      "id": "upstream-tool-renderer-error-task-output-call",
-      "description": "O19: parent queries a missing task through TaskOutput.",
-      "metadata": {
-        "kind": "main",
-        "timingPolicy": "fast-tool-use",
-        "source": "synthetic",
-        "syntheticReason": "使用不存在的稳定 task id 触发 TaskOutput handler error，并验证真实 V4 error projection。"
-      },
-      "maxMatches": 1,
-      "match": {
-        "method": "POST",
-        "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_TASK_OUTPUT_ERROR_CARD",
-          "task_e2e_missing"
-        ],
-        "bodyExcludes": [
-          "No task found with ID: task_e2e_missing",
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY",
-          "Verify whether the active session goal"
-        ],
-        "lastUserMessageIncludes": [
-          "E2E_TASK_OUTPUT_ERROR_CARD"
-        ]
-      },
-      "response": {
-        "statusCode": 200,
-        "toolUse": {
-          "id": "toolu_e2e_error_task_output",
-          "name": "TaskOutput",
-          "input": {
-            "task_id": "task_e2e_missing",
-            "block": false,
-            "timeout": 0
-          }
-        }
-      }
-    },
-    {
-      "id": "upstream-tool-renderer-error-task-output-consumed",
-      "description": "O19: parent consumes the missing TaskOutput error.",
-      "metadata": {
-        "kind": "main",
-        "timingPolicy": "fast-text",
-        "source": "synthetic",
-        "syntheticReason": "证明 TaskOutput handler failure 进入 provider continuation，并让专属 error card 稳定收口。"
-      },
-      "maxMatches": 1,
-      "match": {
-        "method": "POST",
-        "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "toolu_e2e_error_task_output",
-          "<tool_use_error>No task found with ID: task_e2e_missing</tool_use_error>"
-        ],
-        "lastUserMessageIncludes": [
-          "No task found with ID: task_e2e_missing"
-        ],
-        "bodyExcludes": [
-          "Generate a concise title",
-          "CRITICAL: Respond with TEXT ONLY",
-          "Verify whether the active session goal"
-        ]
-      },
-      "response": {
-        "statusCode": 200,
-        "text": {
-          "id": "upstream-e2e-tool-renderer-error-task-output-consumed",
-          "text": "E2E_TASK_OUTPUT_ERROR_DONE"
-        }
-      }
-    },
-    {
       "id": "incoming-tool-spawn",
       "description": "BG25 tool: spawn.",
       "metadata": {
@@ -1019,9 +793,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL"],
         "bodyExcludes": [
           "Async agent launched successfully",
           "Generate a concise title",
@@ -1029,9 +801,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TOOL:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TOOL:"]
       },
       "response": {
         "statusCode": 200,
@@ -1060,9 +830,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL_CHILD"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL_CHILD"],
         "bodyExcludes": [
           "E2E_INCOMING_TOOL_CHILD_RELEASED",
           "E2E_INCOMING_TOOL_QUESTION",
@@ -1071,9 +839,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TOOL_CHILD:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TOOL_CHILD:"]
       },
       "response": {
         "statusCode": 200,
@@ -1100,10 +866,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL",
-          "Async agent launched successfully"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL", "Async agent launched successfully"],
         "bodyExcludes": [
           "sent to its active turn",
           "Generate a concise title",
@@ -1139,10 +902,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL",
-          "sent to its active turn"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL", "sent to its active turn"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TOOL_RESUME",
@@ -1262,9 +1022,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL_CHILD_FINAL_BARRIER_DONE"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL_CHILD_FINAL_BARRIER_DONE"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TOOL_RESUME_BODY",
@@ -1366,9 +1124,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL_RESUME:"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL_RESUME:"],
         "bodyExcludes": [
           "E2E_INCOMING_TOOL_RESUME_BODY",
           "Generate a concise title",
@@ -1376,9 +1132,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TOOL_RESUME:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TOOL_RESUME:"]
       },
       "response": {
         "statusCode": 200,
@@ -1406,9 +1160,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL_RESUME_BODY"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL_RESUME_BODY"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TOOL_RESUMED_CHILD_DONE",
@@ -1417,9 +1169,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TOOL_RESUME_BODY"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TOOL_RESUME_BODY"]
       },
       "response": {
         "statusCode": 200,
@@ -1442,10 +1192,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TOOL_RESUME:",
-          "E2E_INCOMING_TOOL_RESUME_BODY"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TOOL_RESUME:", "E2E_INCOMING_TOOL_RESUME_BODY"],
         "bodyExcludes": [
           "E2E_INCOMING_TOOL_RESUMED_OK",
           "E2E_INCOMING_TOOL_RESUMED_CHILD_DONE",
@@ -1507,9 +1254,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT"],
         "bodyExcludes": [
           "Async agent launched successfully",
           "Generate a concise title",
@@ -1517,9 +1262,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TEXT:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TEXT:"]
       },
       "response": {
         "statusCode": 200,
@@ -1548,9 +1291,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT_CHILD"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT_CHILD"],
         "bodyExcludes": [
           "E2E_INCOMING_TEXT_CHILD_RELEASED",
           "E2E_INCOMING_TEXT_QUESTION",
@@ -1559,9 +1300,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TEXT_CHILD:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TEXT_CHILD:"]
       },
       "response": {
         "statusCode": 200,
@@ -1588,10 +1327,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT",
-          "Async agent launched successfully"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT", "Async agent launched successfully"],
         "bodyExcludes": [
           "sent to its active turn",
           "Generate a concise title",
@@ -1627,10 +1363,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT",
-          "sent to its active turn"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT", "sent to its active turn"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TEXT_RESUME",
@@ -1746,9 +1479,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT_CHILD_FINAL_BARRIER_DONE"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT_CHILD_FINAL_BARRIER_DONE"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TEXT_RESUME_BODY",
@@ -1846,9 +1577,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT_RESUME:"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT_RESUME:"],
         "bodyExcludes": [
           "E2E_INCOMING_TEXT_RESUME_BODY",
           "Generate a concise title",
@@ -1856,9 +1585,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TEXT_RESUME:"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TEXT_RESUME:"]
       },
       "response": {
         "statusCode": 200,
@@ -1886,9 +1613,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT_RESUME_BODY"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT_RESUME_BODY"],
         "bodyExcludes": [
           "<subagent-message>\n<agent-id>",
           "E2E_INCOMING_TEXT_RESUMED_CHILD_DONE",
@@ -1897,9 +1622,7 @@
           "Verify whether the active session goal",
           "You are now acting as the memory extraction subagent"
         ],
-        "lastUserMessageIncludes": [
-          "E2E_INCOMING_TEXT_RESUME_BODY"
-        ]
+        "lastUserMessageIncludes": ["E2E_INCOMING_TEXT_RESUME_BODY"]
       },
       "response": {
         "statusCode": 200,
@@ -1922,10 +1645,7 @@
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
-        "bodyIncludes": [
-          "E2E_INCOMING_TEXT_RESUME:",
-          "E2E_INCOMING_TEXT_RESUME_BODY"
-        ],
+        "bodyIncludes": ["E2E_INCOMING_TEXT_RESUME:", "E2E_INCOMING_TEXT_RESUME_BODY"],
         "bodyExcludes": [
           "E2E_INCOMING_TEXT_RESUMED_OK",
           "E2E_INCOMING_TEXT_RESUMED_CHILD_DONE",

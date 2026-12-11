@@ -21,7 +21,7 @@ describe("AgentRuntime project Memory context", () => {
         workspacePath: WORKSPACE_PATH,
       });
 
-      expect(result.providerText).toContain("# Memory");
+      expect(result.providerText).toContain("# Memory\n");
       expect(result.providerText).toContain(
         `You have a persistent file-based memory at \`${rootDir}/\`.`,
       );
@@ -38,7 +38,8 @@ describe("AgentRuntime project Memory context", () => {
     async (taskType) => {
       const result = await executeMemoryTurn({ taskType });
 
-      expect(result.providerText).not.toContain("# Memory");
+      // 只看 Memory 段标题；默认 prompt 里的 `# Memory, notes and feedback` 不算注入 Memory。
+      expect(result.providerText).not.toContain("# Memory\n");
       expect(result.fileSystemPort.readRequests).toEqual([]);
       expect(Object.keys(result.fileSystemPort.files)).toEqual([]);
       expect(result.fileSystemPort.createdDirectories.size).toBe(0);
@@ -51,7 +52,8 @@ describe("AgentRuntime project Memory context", () => {
       { enabled: true, use: false },
     ]) {
       const result = await executeMemoryTurn({ memory });
-      expect(result.providerText).not.toContain("# Memory");
+      // 只看 Memory 段标题；默认 prompt 里的 `# Memory, notes and feedback` 不算注入 Memory。
+      expect(result.providerText).not.toContain("# Memory\n");
       expect(result.fileSystemPort.readRequests).toEqual([]);
       expect(Object.keys(result.fileSystemPort.files)).toEqual([]);
       expect(result.fileSystemPort.createdDirectories.size).toBe(0);
@@ -65,7 +67,7 @@ describe("AgentRuntime project Memory context", () => {
     };
     const result = await executeMemoryTurn({ fileSystemPort });
 
-    expect(result.providerText).toContain("# Memory");
+    expect(result.providerText).toContain("# Memory\n");
     expect(result.providerText).toContain("write to it directly with the Write tool");
   });
 
@@ -82,7 +84,9 @@ describe("AgentRuntime project Memory context", () => {
     });
 
     expect(result.fileSystemPort.readRequests).toEqual([{ maxBytes: undefined, path: indexPath }]);
-    expect(result.providerText.match(/# agentsMd/gu)).toHaveLength(1);
+    expect(
+      result.providerText.match(/Codebase and user instructions are shown below/g),
+    ).toHaveLength(1);
     expect(result.providerText).not.toContain("# claudeMd");
     expect(result.providerText).toContain(
       `Contents of ${indexPath} (user's auto-memory, persists across conversations):\n\n${indexContent}`,
@@ -99,6 +103,7 @@ describe("AgentRuntime project Memory context", () => {
       "- [Database test policy](database-test-policy.md) — integration tests use isolated databases";
     const updatedContent = `${indexContent}\n- [Deployment policy](deployment-policy.md) — staging approval required`;
     const result = await executeMemoryTurn({
+      approvePermissions: true,
       files: { [indexPath]: indexContent },
       modelReply(request, callIndex) {
         if (callIndex === 1) {
@@ -144,6 +149,7 @@ describe("AgentRuntime project Memory context", () => {
     const visibleContent =
       "- [Database test policy](database-test-policy.md) — integration tests use isolated databases";
     const result = await executeMemoryTurn({
+      approvePermissions: true,
       files: { [indexPath]: indexContent },
       modelReply(request, callIndex) {
         if (callIndex === 1) {
@@ -225,6 +231,7 @@ describe("AgentRuntime project Memory context", () => {
 
 async function executeMemoryTurn(
   options: {
+    approvePermissions?: boolean;
     files?: Record<string, string>;
     fileSystemPort?: MemoryFileSystem;
     memory?: { enabled?: boolean; use?: boolean };
@@ -252,6 +259,15 @@ async function executeMemoryTurn(
     {
       eventStore: createTestSessionEventStore(),
       fileSystemPort,
+      ...(options.approvePermissions
+        ? {
+            permissionBroker: {
+              async requestPermission() {
+                return { decision: "allow" as const };
+              },
+            },
+          }
+        : {}),
       modelFactory: createTestModelFactory({
         async generateText(request) {
           providerTexts.push(request.messages.map((message) => String(message.content)).join("\n"));

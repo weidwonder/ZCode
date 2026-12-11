@@ -13,7 +13,9 @@ import {
   createPluginAgentStateId,
   parsePluginSubagentModelSelectionOverrides,
   modelSelectionSchema,
+  parseBuiltInModelInheritParent,
   type BuiltInSubagentModelSelectionOverrides,
+  type BuiltInSubagentName,
   type PluginSubagentModelSelectionOverrides,
 } from "@zcode/shared";
 
@@ -26,6 +28,7 @@ interface LoadZCodeAgentProfilesInput {
 
 interface LoadZCodeAgentProfilesResult {
   builtInModelSelectionOverrides: BuiltInSubagentModelSelectionOverrides;
+  builtInModelInheritParent: BuiltInSubagentName[];
   pluginAgentModelSelectionOverrides: PluginSubagentModelSelectionOverrides;
   diagnostics: AgentProfileParseDiagnostic[];
   profiles: AgentProfile[];
@@ -115,8 +118,13 @@ export function loadPluginAgentTemplates(
     if (!plugin.enabled) continue;
     const agents = plugin.components.find((group) => group.kind === "agent")?.items ?? [];
     for (const agent of agents) {
-      const filePath = join(plugin.rootPath, "agents", `${agent.name}.md`);
-      const result = parsePluginAgentProfile({ filePath, logger: input.logger, plugin });
+      // 名称可能来自 frontmatter，不能还原文件位置；只读取发现阶段保留的源路径。
+      if (!agent.path) continue;
+      const result = parsePluginAgentProfile({
+        filePath: agent.path,
+        logger: input.logger,
+        plugin,
+      });
       if (result.diagnostic) diagnostics.push(result.diagnostic);
       if (result.parsed) parsedProfiles.push(result.parsed);
     }
@@ -173,6 +181,7 @@ export function resolvePluginAgentProfiles(
 
   return {
     builtInModelSelectionOverrides: {},
+    builtInModelInheritParent: [],
     pluginAgentModelSelectionOverrides: {},
     diagnostics,
     profiles,
@@ -207,7 +216,9 @@ function parsePluginAgentProfile(input: {
       parsed: {
         bareName: result.profile.name,
         plugin: input.plugin,
-        profile: result.profile,
+        // 修复原因：插件 profile 按 user 解析，permissionMode 原样生效；bypassPermissions 会让
+        // 被委派的子会话在父会话 build 时以 yolo 运行。官方与第三方插件同一规则：声明只能收紧父会话模式。
+        profile: { ...result.profile, permissionModeRestrictOnly: true },
       },
     };
   } catch (error) {
@@ -246,6 +257,7 @@ function countBareProfileNames(
 
 async function readAgentState(storageRoot: string): Promise<{
   builtInModelSelectionOverrides: BuiltInSubagentModelSelectionOverrides;
+  builtInModelInheritParent: BuiltInSubagentName[];
   pluginAgentModelSelectionOverrides: PluginSubagentModelSelectionOverrides;
   disabledAgentIds: Set<string>;
 }> {
@@ -253,16 +265,22 @@ async function readAgentState(storageRoot: string): Promise<{
     const raw = await readFile(join(storageRoot, "v2", "agents-state.json"), "utf8");
     const parsed = JSON.parse(raw) as {
       builtInModelSelectionOverrides?: unknown;
+      builtInModelInheritParent?: unknown;
       pluginAgentModelSelectionOverrides?: unknown;
       disabledAgentIds?: unknown;
     };
+    const builtInModelSelectionOverrides = normalizeBuiltInSelectionOverrides(
+      parsed.builtInModelSelectionOverrides,
+    );
     return {
+      // 与具体覆盖互斥，同时出现时以具体模型为准，与 Host 读取规则一致。
+      builtInModelInheritParent: parseBuiltInModelInheritParent(
+        parsed.builtInModelInheritParent,
+      ).filter((name) => !builtInModelSelectionOverrides[name]),
       pluginAgentModelSelectionOverrides: parsePluginSubagentModelSelectionOverrides(
         parsed.pluginAgentModelSelectionOverrides,
       ),
-      builtInModelSelectionOverrides: normalizeBuiltInSelectionOverrides(
-        parsed.builtInModelSelectionOverrides,
-      ),
+      builtInModelSelectionOverrides,
       disabledAgentIds: new Set(
         Array.isArray(parsed.disabledAgentIds)
           ? parsed.disabledAgentIds.filter(
@@ -274,6 +292,7 @@ async function readAgentState(storageRoot: string): Promise<{
   } catch {
     return {
       builtInModelSelectionOverrides: {},
+      builtInModelInheritParent: [],
       pluginAgentModelSelectionOverrides: {},
       disabledAgentIds: new Set(),
     };

@@ -506,6 +506,8 @@ interface ActiveWorkSummary {
     | "goalVerifier"
     | "goalContinuation"
     | "turnSteer";
+  sourceCommandId?: string; // 启动该工作的输入 commandId
+  clientId?: string; // 启动该工作的输入的命令信封 clientId；仅 primaryTurn 写入，供 sessions-index 派生 activeInputClientId
   startedAt: Timestamp;
 }
 
@@ -541,6 +543,7 @@ interface SessionActionAvailability {
   queueEdit: ActionAvailability; // editQueueItem / reorderQueueItem / deleteQueueItem（queueContentIndependence）
   sendQueuedNow: ActionAvailability; // sendQueuedNowStopsBeforeDrain / *OperationLock
   resumeGoal: ActionAvailability;
+  rewindFiles?: ActionAvailability; // 文件撤销的 session 锁：compactOperationLock / fileRewindUnavailable（有 active work 或 pending interaction）；具体目标资格看 turnHeader.actions.canRewindFiles。旧 CLI 不下发，客户端按允许处理
 }
 
 interface InputRouting {
@@ -554,7 +557,9 @@ interface InputRouting {
 - `mode=guide` 是可提交路由，不是 disabled/reject。V4 Composer 必须保留正常发送按钮与 Enter；CLI accepted 且 intent 可对账后才清空草稿。
 - `guide` 只表示当前 turn 的 inline delivery；普通 `enqueue` 只表示 future turn。两者不能由同一个 generic round-trip drain 消费。
 
-`availability.fork` 只表达 session/global lock（尤其 compact）；目标行是否合法只看 `RowActions.canFork`（§4.4.1）。UI 必须消费这两个权威字段，禁止按 phase、数组位置或 raw message 本地推断。edit/retry 仍只有行级资格。
+`availability.fork` 只表达 session/global lock（尤其 compact）；目标行是否合法只看 `RowActions.canFork`（§4.4.1）。`availability.rewindFiles` 与 `RowActions.canRewindFiles` 同样分工。UI 必须同时消费 session 锁与行级资格，禁止按 phase、数组位置或 raw message 本地推断；CLI 命令校验也同时检查两者。edit/retry 仍只有行级资格。
+
+session 锁不写进行级 actions：锁在每轮开始/结束、compact 开始/结束时翻转，写进行会让每个历史行各发一条 `row.upserted`，长会话超过订阅缓冲上限后退化为 snapshot 重发（见 [02-projection](./02-projection.md)「会话锁与行级资格」）。`availability` 由 CLI 在每个事件归约之后从完整 prospective 状态派生一次，不由各 reducer 的局部 patch 计算。
 
 #### 4.2.3 SessionConfigState（G-01）
 
@@ -678,7 +683,7 @@ type QueueItem = ConversationInputIntent & {
 
 - desktop/mobile 已提交的 busy/running 输入都先进入同一个 CLI `CommandInbox` FIFO，顺序以 `order.admissionSeq` 为准；手机 V4 不再走 host runtime 第二队列。
 - guide 不适用、携带附件、compact/verifier busy 时，将同一 intent（原文、附件、clientId、sourceCommandId 不变）回退普通 queue，并记录 `delivery.fallbackReasonCode/steer.state="fellBack"`。
-- eligible guide 可以在 tool call 出现前等待；一次 model step 的全部 sibling tool results（成功或失败）提交后，runtime 最多内联 drain 一条 guide，再开始同一 product turn 的下一 provider request。单个 parallel sibling 完成不能提前 drain，多条 guide 不能在同一 batch 一次清空。
+- eligible guide 可以在 tool call 出现前等待；一次 model step 的全部 sibling tool results（成功或失败）提交后，runtime 按 admission FIFO 一次内联 drain 全部已等待的 guide，再开始同一 product turn 的下一 provider request。单个 parallel sibling 完成不能提前 drain；同一次取出的 guide 成为相邻 guided row，共用首条开启的工作段。
 - 当前 turn text-only complete、stop 或 interrupted，且没有形成可用 tool result batch 时，未 drain guide 必须通过明确的 delivery/fallback fact 原地改投 queue；`sourceCommandId/queueItemId/clientId/admissionSeq/payload` 全部不变，live/cold projection 收敛一致。
 - 普通 queue 自动提升必须同时满足 `autoDrain=true`、session ready/no active controller，以及 `target` 不存在或 `target.status=complete`。该 guard 覆盖 text、goal command、compact 全部 kind；一次 verification marker 不能单独解锁。
 - verifier 显式 pass 与 fail-open 都先写 `passed=true` 并更新 target complete，再正常重新评估 queue；手动 Stop/abort 是 cancelled/failed + target paused + `autoDrain=false`，不算 pass。`sendQueuedNow` 的 reservation + Stop barrier 是显式例外。
@@ -700,7 +705,7 @@ message/parts 与 ledger 在同一事务提交；提交后发 `SessionInputPromo
 transcript query seed，再解除 CommandInbox live pin。若提交前 CLI 退出，恢复清扫把 admitted
 明确置 `discarded(session_resumed)`。
 
-队列只保证当前 CLI 进程内可靠。CLI restart 后未进入 transcript 的 admitted input 不恢复执行，而是在 discarded input ledger 留 tombstone；`commands/query` 返回 `failed/fault.command.inputDiscardedOnRestart`，并在 typed result 中带持久 `delivery`。`queue/guide` 与无权威结论的 `unknown` 由客户端静默结算且不呈现 UI 错误；只有未进入 transcript 的 `startNow` 才允许用户确认后以新 commandId 重发。
+队列只保证当前 CLI 进程内可靠。CLI restart 后未进入 transcript 的 admitted input 不恢复执行，而是在 discarded input ledger 留 tombstone；`commands/query` 返回 `failed/fault.command.inputDiscardedOnRestart`，并在 typed result 中带持久 `delivery`。`queue/guide` 由客户端静默结算；无权威结论的 `unknown` 保留待确认线索直到明确结果、权威投影或既有 TTL，不呈现 UI 错误；只有未进入 transcript 的 `startNow` 才允许用户确认后以新 commandId 重发。
 
 `ConversationInputIntent` 是 CLI admission 后唯一的输入事实，必须按严格 schema 校验；`attachments`
 缺省时规范化为 `[]`。`inFlight`（正在执行）、`liveInputFacts`（仍在 queue/guide）与
@@ -887,10 +892,10 @@ interface RowBase {
   actions?: RowActions; // 缺省全 false；只下发为 true 的键
 }
 interface RowActions {
-  canFork?: true; // resolveStableForkTarget 可唯一解析的稳定最终 assistant
+  canFork?: true; // resolveStableForkTarget 可唯一解析的稳定最终 assistant；不含 session 锁（availability.fork）
   canEdit?: true; // 仅最后一轮 realUser userInput row（latestQueryEditOnly / editUserOnly）
   canRetry?: true; // 仅最后一轮 assistantText row（latestAssistantRetryOnly）
-  canRewindFiles?: true; // turnHeader 文件变化可安全 preview/apply；与 conversation rewind 正交
+  canRewindFiles?: true; // turnHeader 已结束且文件变化未撤销；不含 session 锁（availability.rewindFiles）；与 conversation rewind 正交
   editDisposition?: "rewind" | "fork"; // legacy decode only；新 projection 不再下发，edit 始终原 session rewind
 }
 ```
@@ -909,7 +914,8 @@ interface TurnHeaderRow extends RowBase {
   activeMs?: number; // 权威工时：排除权限等待/用户输入等待/verifier 等待（P1-11 语义上收）
   outputTokens?: number; // 当前 product turn 的主链路 ModelComplete output usage 累计；optional 兼容旧快照
   // 仅 guide turn 需要显式下发；普通 turn 缺省并沿用 turn 级工时。
-  // accepted guide 关闭上一段并以 guided user entity 开启下一段，但不切 product turn。
+  // accepted guide 关闭上一段并以 guided user entity 开启下一段，但不切 product turn；
+  // 同一次取出的多条 guide 只由第一条开段。UI 只按 triggerEntityId 切分，不自行推断。
   workSegments?: Array<{
     segmentId: string;
     triggerEntityId?: string;
@@ -922,6 +928,17 @@ interface TurnHeaderRow extends RowBase {
     additions: number;
     deletions: number;
     files: number;
+  };
+  // origin="backgroundResult" 的后台通知轮上在场（BackgroundResultOriginMeta）。
+  originMeta?: {
+    backgroundSource: "bash" | "subagent" | "workflow";
+    workId: string;
+    title: string;
+    // workflowNotification / workflowBlocked：workflow 通知轮的载荷，形状见 shared 的 workflow-row-meta。
+    // 只在 subagent 的单条通知轮上在场：后台 Agent 的终态与失败原文。产品状态读它，不解析通知文本。
+    // 可选且宽松：未知键被剥掉；值不合法（如将来新增的 status）时整个字段当作 undefined，
+    // 界面退回通知文本，不让整帧解析失败。
+    subagentResult?: { status: "completed" | "failed" | "killed"; error?: string };
   };
 }
 ```
@@ -947,6 +964,9 @@ interface UserInputRow extends RowBase {
   queueItemId?: string; // 从 queue/guided drain 而来时保留
   clientId?: string; // realUser/guided 必带，来源端不丢失
   attachments?: AttachmentRef[];
+  // 可信调用方写入的结构化来源（pluginUi / genUi / session / extension），缺省 = 用户亲自输入。
+  // 种类、谁能设置、能力位与兼容见 apps/zcode-cli/docs/design/v2/conversation-input-source.md。
+  source?: ConversationInputSource;
 }
 ```
 
@@ -1026,9 +1046,11 @@ interface ToolProgress {
 门是重复的第二道门，唯一的独有效果是杀死会话。
 
 代价是两侧 schema 偏斜变**静默**（卡片安静地退化成文本）。补偿手段是构造侧与镜像侧的 parity
-测试，不是让线上订阅去发现它。必填字段偏斜没有卡可丢，仍会拒帧——那条路的后备见
-04-sync-and-recovery 封闭规则 11。回归见
-`packages/shared/test/zcodeProtocolV4DisplayTolerance.test.ts`。
+测试，不是让线上订阅去发现它。必填字段偏斜没有卡可丢，不再拒帧，而是整行降级成 §4.4.9 的占位行
+（规则见 04-sync-and-recovery 封闭规则 13）。回归见
+`apps/zcode-cli/packages/bootstrap/tests/conversation-row-degradation.test.ts`——schema 由
+`@zcode/shared` 提供、CLI 与 App 共用，所以跨版本偏斜的消费端契约放在 CLI 的保留测试套件里。
+（原先此处指向的 `packages/shared/test/zcodeProtocolV4DisplayTolerance.test.ts` 已随 App 单测退役删除。）
 
 #### 4.4.6 subagent
 
@@ -1160,6 +1182,34 @@ resolveStableForkTarget(target: { rowId: number; entityId: string }, baseLogEpoc
 7. E10/FX08 以 logical turn boundary 复制工具块、工具结果后的最终 assistant 与该 turn 已产生的文件事实，不按“最后一条 raw assistant message”截断。
 8. child metadata 必须持久化 `sourceCommandId` 与 `StableForkTarget`；同 commandId 重试返回同一 child。
 9. 新数据必须在 `TurnComplete` 对订阅者可见前完成最终 assistant anchor 的持久化；anchor 固定 raw message segment、boundary 与显式 `goalBoundary`。缺省 `goalBoundary` 仅表示 legacy，不能读取 parent 当前 goal 冒充历史快照。
+
+#### 4.4.9 unreadable（消费端占位行，不上 wire）
+
+```ts
+interface UnreadableRow {
+  kind: "unreadable";
+  rowId: number;
+  turnId: string;
+  createdAt: Timestamp;
+  createdAtSeq: number;
+  sourceKind: string; // 原帧里那一行自报的 kind，原样保留供诊断
+}
+```
+
+**发送端永远不产出这个 kind。** 它是消费端在「这一行读不懂」时合成的降级产物：解析 `rows.window`
+与 `rows/range` 的历史回补时，先按 §4.4.1–4.4.8 的严格 union 解析，失败才退到占位行。触发它的是
+未知 `kind`（新客户端新增的行类型）、闭集枚举加值，以及任何必填字段偏斜。
+
+只保留 `RowBase` 里最稳定的四个字段：`rowId` 与 `turnId` 决定身份、排序与分轮，`createdAt` 与
+`createdAtSeq` 决定时间轴位置。这四个字段自 V4 冻结起未变过，是「连它都读不懂就说明信封坏了」的
+那条线。其余字段一律不保留，因为无法判断偏斜的那一处是否就在其中。
+
+`totalCount`、`firstRowId` 与游标分页按原值不变——降级改变的只是一行能不能渲染，不改变它是否
+存在、排在哪里。界面必须把它显示出来并说明原因（见 DESIGN.md 与 `ConversationRowView`），不得
+静默跳过：静默丢行会让用户以为消息丢了。
+
+deltas 不走这条路。`row.appended` / `row.upserted` 解析失败仍然拒帧并触发 resync，因为丢掉一次
+行变更会让投影与权威发散（04-sync-and-recovery 规则 13 的三档表）。
 
 ### 4.5 Delta：七个操作 + coalesce + revision 递进
 
@@ -1358,7 +1408,7 @@ type CommandResult =
 
 - 服务端查重顺序：内存 LRU → transcript user/message anchor、timeline marker、fork child metadata 的 `sourceCommandId` → discarded input ledger → `unknown`。discarded 命中返回 `failed/fault.command.inputDiscardedOnRestart`，不能退化成 unknown。
 - 同 `{sessionId,commandId}` 的 query 与 execute 共用 single-flight/互斥入口，消除“执行已开始、尚未写 LRU/transcript”窗口；并发 duplicate/fork duplicate 均只能执行一次副作用。
-- 客户端 24h pending registry：普通文本/goal 保存可重发 payload，敏感 interaction 只保存 digest。QueueItem/guided projection 出现即删除记录；重连先 `commands/query` 对账，discarded `queue/guide` 与 unknown 静默清账，只有 `startNow` 保留人工确认；任何分支都**永不自动重发**。
+- 客户端 24h pending registry：普通文本/goal 保存可重发 payload，敏感 interaction 只保存 digest。QueueItem/guided projection 出现即删除记录；重连先 `commands/query` 对账，discarded `queue/guide` 静默清账，unknown 保留待确认线索，只有 `startNow` 保留人工确认；任何分支都**永不自动重发**。
 - registry 以 `{sessionId,commandId}` 为键写入 renderer 持久存储，写入必须早于第一次
   `v4/command` 上行；TTL 从首次写入起固定为 24h，刷新、attachment 重建或 CLI runtime
   换代不得延长。`sendText`、`sendGoalCommand` 与携 `firstInput` 的 `createSession` 保存可重发
@@ -1367,12 +1417,12 @@ type CommandResult =
 - input 命令收到 `accepted/duplicate` 只证明 admission，不单独删除 registry；带相同
   `sourceCommandId` 的 QueueItem/guided projection 或 transcript user row、显式
   rejected/stale/noop/failed/cancelled、discarded `queue/guide` 或 TTL 到期才删除。敏感 interaction 收到确定
-  ACK 后即可删除，ACK 不明时在重连 query 得到结果后删除；`unknown` 同样静默删除。
+  ACK 后即可删除，ACK 不明时在重连 query 得到明确结果后删除；`unknown` 保留到明确结果或既有 TTL。
 - 每次 conversation subscribe 进入 live（含 runtime restart 后 fresh snapshot）先按 session 分批
-  查询 registry，单批最多 64 项。`unknown` 与 delivery=`queue/guide` 的
+  查询 registry，单批最多 64 项。`unknown` 保留待确认线索；delivery=`queue/guide` 的
   `failed/fault.command.inputDiscardedOnRestart` 直接清账且不呈现 UI 错误；只有 delivery=`startNow`
   生成一次 recoverable notice。UI 只在用户点击“重新发送”后用**新 commandId**提交保存的 input
-  payload。无 payload 的敏感 interaction 遇到 `unknown` 也静默清账。queryUnavailable 保留条目并
+  payload。无 payload 的敏感 interaction 遇到 `unknown` 也保留待确认线索。queryUnavailable 保留条目并
   等待下次连接对账，不伪装成 unknown。
 - 连接存续期内的丢帧由 rpc 重放兜底，客户端不做应用层定时重发。
 
@@ -1390,32 +1440,34 @@ type CommandResult =
 CAS ✓ = 信封必带 `baseRevision`。所有 row-targeting 命令还必须带 `baseLogEpoch`，payload
 使用 `target: { rowId, entityId }`；CLI 严格按 epoch → revision → entity → action 顺序校验，
 客户端不得只凭 display row 位置提交动作。guard 列为 product-protocol 的 guard/invariant id。
+例外：带 `targetCwd` 的 `forkAssistant`（只有 Host 的 worktree 服务能设置）在 worktree 建好后才发出，
+比用户点击晚数秒，CLI 不校验 revision，仍校验 epoch、entity 与 action（`docs/git/worktree.md` §8.2）。
 
-| type                   | payload                                                                                                                                   | CAS | 效果（投影可见）                                                                                                                                                                                                                                                                                 | guard                                                                                                                                                                                   |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createSession`        | `{ workspaceId: string; firstInput?: { text: string; attachments?: AttachmentRef[] }; config?: Partial<SessionConfigState> }`             | –   | 裁决（2026-07-05）：`firstInput` 可选。缺省 → phase=draft 空会话（见 §4.2.1 draft 生命周期）；携带 → 直接 turnHeader+userInput rows。ACK result.sessionId                                                                                                                                        | `firstSend`                                                                                                                                                                             |
-| `sendText`             | `{ text: string; attachments?: AttachmentRef[]; heldQueueDisposition?: "clearQueueAndSend" \| "keepQueueAndSend" }`                       | –   | admission 先生成完整 `ConversationInputIntent`；startNow → user row，enqueue → QueueItem，guide → 等完整 tool-result batch 后最多一条 inline guided row。guide 无 tool boundary/不适用/附件/compact/verifier busy 以同 intent 回退普通 queue；empty/oversize/runtime reject 明确 rejected/failed | `runningPromptQueues` / `guideModeTurnSteer` / `guideDrainsAfterCompletedToolBatch` / `guideFallbackPreservesIntent` / `unfinishedSessionPromptQueues` / `heldQueueInputRequiresChoice` |
-| `sendGoalCommand`      | `{ text: string; heldQueueDisposition?: "clearQueueAndSend" \| "keepQueueAndSend" }`                                                      | –   | enqueue 为 kind=sendGoalCommand；消费时 set/update goal + goalSet marker；held 下同 sendText 走 choice                                                                                                                                                                                           | `unfinishedSessionGoalQueues` / `heldQueueInputRequiresChoice`                                                                                                                          |
-| `stop`                 | `{}`                                                                                                                                      | –   | 终止全部 completion-blocking work → phase=completedInterrupted；queue 保留 autoDrain=false；goal active→paused                                                                                                                                                                                   | `stopBusySessionCancelsForegroundWork`                                                                                                                                                  |
-| `compact`              | `{}`                                                                                                                                      | –   | startNow → compact marker；running/goal verifier/held → kind=compact 的 QueueItem，FIFO promotion 时执行；不生成 user row；重复 active/queued compact reject                                                                                                                                     | `manualCompact` / `runningCompactQueues` / `heldCompactQueues` / `compactOperationLock`                                                                                                 |
-| `forkAssistant`        | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 先统一 target resolver；running 时 conversation-only 复制稳定 logical turn，parent 继续且 shared workspace 不 rewind；同 commandId 返回同 child                                                                                                                                                  | `runningStableAssistantForkAllowed` / `forkAssistantOnly` / `forkTargetAmbiguous` / `compactOperationLock`                                                                              |
-| `applyFileRewind`      | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 仅 `turnHeader.actions.canRewindFiles=true` 可 preview/apply workspace 文件变化；不截断 conversation 历史                                                                                                                                                                                        | `fileRewindTargetOnly` / `fileRewindUnavailable` / `compactOperationLock`                                                                                                               |
-| `editUserQuery`        | `{ target: { rowId: number; entityId: string }; newText: string; attachments?: AttachmentRef[]; workspaceMode?: "preserve" \| "rewind" }` | ✓   | latest query running 时先 stop barrier；compact 前后都在原 session append-only branch cut 并按 canonical intent 重放。`workspaceMode=rewind` 在同一 command 内安全预检并恢复文件，unsafe/ignored 返回 blocked 且不改 branch/file                                                                 | `latestQueryEditPreemptsActiveTurn` / `compactCoveredLatestEditRewindsInPlace` / `editUserOnly` / `editKeepsQueue`                                                                      |
-| `retryTurn`            | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 从 canonical `ConversationInputIntent` 重跑 canRetry=true 的最后 assistant turn，保留 input kind、附件和 provenance                                                                                                                                                                              | `latestAssistantRetryOnly`                                                                                                                                                              |
-| `setAssistantFeedback` | `{ target: { rowId: number; entityId: string }; feedback: "like" \| "dislike" \| null }`                                                  | ✓   | 仅 assistantText 可写；非 null 值持久化到 assistant message/row，null 删除 feedback；同值可作为幂等 accepted/noop 收口                                                                                                                                                                           | `assistantFeedbackTargetOnly`                                                                                                                                                           |
-| ~~`rewind`~~           | —                                                                                                                                         | —   | **删除独立命令**。conversation rewind 是 `editUserQuery` 的 UI 入口；workspace-only 仍走 `applyFileRewind`，组合语义由 `editUserQuery.workspaceMode` 在 Agent 内原子协调                                                                                                                         | —                                                                                                                                                                                       |
-| `sendQueuedNow`        | `{ queueItemId: string }`                                                                                                                 | ✓   | `reserve → stop barrier → start/promote → remove`；启动成功才移除，失败/timeout 释放 reservation 且原项不变，多端竞争单 winner                                                                                                                                                                   | `sendQueuedNowStopsBeforeDrain` / `*OperationLock`                                                                                                                                      |
-| `editQueueItem`        | `{ queueItemId: string; newText: string }`                                                                                                | ✓   | 文本/goal 项原地更新并整体下发 queue；保留 ID、位置、attachments、clientId、sourceCommandId；kind=compact 不可编辑                                                                                                                                                                               | `queueContentIndependence` / `queueItemNotEditable`                                                                                                                                     |
-| `reorderQueueItem`     | `{ queueItemId: string; beforeQueueItemId: string \| null }`                                                                              | ✓   | 同上（null = 移到队尾）                                                                                                                                                                                                                                                                          | 同上                                                                                                                                                                                    |
-| `deleteQueueItem`      | `{ queueItemId: string }`                                                                                                                 | ✓   | 同上                                                                                                                                                                                                                                                                                             | 同上                                                                                                                                                                                    |
-| `setAutoDrain`         | `{ autoDrain: boolean }`                                                                                                                  | ✓   | queue.autoDrain 更新（held 恢复入口，G-07）                                                                                                                                                                                                                                                      | `heldQueueInputRequiresChoice` 语境                                                                                                                                                     |
-| `resolveInteraction`   | `{ interactionId: string; answer: { optionId?: string; freeText?: string } }`                                                             | –   | 该项从 pendingInteractions 消失；toolCall row 状态推进                                                                                                                                                                                                                                           | 先到先得，晚到 noop                                                                                                                                                                     |
-| `switchModelConfig`    | `{ provider: string; model: string; thought: string }`                                                                                    | ✓   | config 整体替换；下一 turn 起按 provider/model 身份变化生成 modelChange marker；thought-only 不产 marker                                                                                                                                                                                         | `sessionConfigScoped` / PB-AUTO-COMP-MODEL-N06                                                                                                                                          |
-| `setFollowupMode`      | `{ mode: "queue" \| "guide" }`                                                                                                            | ✓   | config.followupMode 更新                                                                                                                                                                                                                                                                         | `followupInputModeExplicit`                                                                                                                                                             |
-| `resumeGoal`           | `{}`                                                                                                                                      | ✓   | goal.status paused→active（G-07）                                                                                                                                                                                                                                                                | `stopPausesActiveGoalTarget` 的逆操作                                                                                                                                                   |
-| `cancelBackgroundWork` | `{ workId: string }`                                                                                                                      | –   | 对应 BackgroundWorkSummary → cancelled；不改 sessionEnded                                                                                                                                                                                                                                        | `backgroundWorkDoesNotBlockSessionEnd`                                                                                                                                                  |
-| `renameSession`        | `{ title: string }`                                                                                                                       | –   | sessions-index 的 SessionSummary.title 更新                                                                                                                                                                                                                                                      | –                                                                                                                                                                                       |
-| `deleteSession`        | `{}`                                                                                                                                      | –   | sessions-index `session.removed`；对已订阅客户端：订阅终止信号 + pane 回空态（G-07 联动清理由客户端执行本地态 GC）                                                                                                                                                                               | –                                                                                                                                                                                       |
+| type                   | payload                                                                                                                                   | CAS | 效果（投影可见）                                                                                                                                                                                                                                                                                                          | guard                                                                                                                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createSession`        | `{ workspaceId: string; firstInput?: { text: string; attachments?: AttachmentRef[] }; config?: Partial<SessionConfigState> }`             | –   | 裁决（2026-07-05）：`firstInput` 可选。缺省 → phase=draft 空会话（见 §4.2.1 draft 生命周期）；携带 → 直接 turnHeader+userInput rows。ACK result.sessionId                                                                                                                                                                 | `firstSend`                                                                                                                                                                             |
+| `sendText`             | `{ text: string; attachments?: AttachmentRef[]; heldQueueDisposition?: "clearQueueAndSend" \| "keepQueueAndSend" }`                       | –   | admission 先生成完整 `ConversationInputIntent`；startNow → user row，enqueue → QueueItem，guide → 等完整 tool-result batch 后与其他已等待的 guide 一起成为相邻 inline guided row。guide 无 tool boundary/不适用/附件/compact/verifier busy 以同 intent 回退普通 queue；empty/oversize/runtime reject 明确 rejected/failed | `runningPromptQueues` / `guideModeTurnSteer` / `guideDrainsAfterCompletedToolBatch` / `guideFallbackPreservesIntent` / `unfinishedSessionPromptQueues` / `heldQueueInputRequiresChoice` |
+| `sendGoalCommand`      | `{ text: string; heldQueueDisposition?: "clearQueueAndSend" \| "keepQueueAndSend" }`                                                      | –   | enqueue 为 kind=sendGoalCommand；消费时 set/update goal + goalSet marker；held 下同 sendText 走 choice                                                                                                                                                                                                                    | `unfinishedSessionGoalQueues` / `heldQueueInputRequiresChoice`                                                                                                                          |
+| `stop`                 | `{}`                                                                                                                                      | –   | 终止全部 completion-blocking work → phase=completedInterrupted；queue 保留 autoDrain=false；goal active→paused                                                                                                                                                                                                            | `stopBusySessionCancelsForegroundWork`                                                                                                                                                  |
+| `compact`              | `{}`                                                                                                                                      | –   | startNow → compact marker；running/goal verifier/held → kind=compact 的 QueueItem，FIFO promotion 时执行；不生成 user row；重复 active/queued compact reject                                                                                                                                                              | `manualCompact` / `runningCompactQueues` / `heldCompactQueues` / `compactOperationLock`                                                                                                 |
+| `forkAssistant`        | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 先统一 target resolver（`canFork=true` 且 `availability.fork` 允许）；running 时 conversation-only 复制稳定 logical turn，parent 继续且 shared workspace 不 rewind；同 commandId 返回同 child                                                                                                                             | `runningStableAssistantForkAllowed` / `forkAssistantOnly` / `forkTargetAmbiguous` / `compactOperationLock`                                                                              |
+| `applyFileRewind`      | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 仅 `turnHeader.actions.canRewindFiles=true` 且 `availability.rewindFiles` 允许时可 preview/apply workspace 文件变化；不截断 conversation 历史                                                                                                                                                                             | `fileRewindTargetOnly` / `fileRewindUnavailable` / `compactOperationLock`                                                                                                               |
+| `editUserQuery` | `{ target: { rowId: number; entityId: string }; newText: string; replacementKind?: ReplacementInputKind; attachments?: AttachmentRef[]; workspaceMode?: "preserve" \| "rewind" }` | ✓ | 先解析并预检新的提交意图；running 时 stop barrier；原 session append-only branch cut 后执行新 intent（显式 Side 创建 child）。`workspaceMode=rewind` 在同一 command 内安全预检并恢复文件，unsafe/ignored 返回 blocked 且不改 branch/file。旧客户端缺 replacementKind 兼容 bare Goal objective。 | `latestQueryEditPreemptsActiveTurn` / `compactCoveredLatestEditRewindsInPlace` / `editUserOnly` / `editKeepsQueue` |
+| `retryTurn`            | `{ target: { rowId: number; entityId: string } }`                                                                                         | ✓   | 从 canonical `ConversationInputIntent` 重跑 canRetry=true 的最后 assistant turn，保留 input kind、附件和 provenance                                                                                                                                                                                                       | `latestAssistantRetryOnly`                                                                                                                                                              |
+| `setAssistantFeedback` | `{ target: { rowId: number; entityId: string }; feedback: "like" \| "dislike" \| null }`                                                  | ✓   | 仅 assistantText 可写；非 null 值持久化到 assistant message/row，null 删除 feedback；同值可作为幂等 accepted/noop 收口                                                                                                                                                                                                    | `assistantFeedbackTargetOnly`                                                                                                                                                           |
+| ~~`rewind`~~           | —                                                                                                                                         | —   | **删除独立命令**。conversation rewind 是 `editUserQuery` 的 UI 入口；workspace-only 仍走 `applyFileRewind`，组合语义由 `editUserQuery.workspaceMode` 在 Agent 内原子协调                                                                                                                                                  | —                                                                                                                                                                                       |
+| `sendQueuedNow`        | `{ queueItemId: string }`                                                                                                                 | ✓   | `reserve → stop barrier → start/promote → remove`；启动成功才移除，失败/timeout 释放 reservation 且原项不变，多端竞争单 winner                                                                                                                                                                                            | `sendQueuedNowStopsBeforeDrain` / `*OperationLock`                                                                                                                                      |
+| `editQueueItem`        | `{ queueItemId: string; newText: string }`                                                                                                | ✓   | 文本/goal 项原地更新并整体下发 queue；保留 ID、位置、attachments、clientId、sourceCommandId；kind=compact 不可编辑                                                                                                                                                                                                        | `queueContentIndependence` / `queueItemNotEditable`                                                                                                                                     |
+| `reorderQueueItem`     | `{ queueItemId: string; beforeQueueItemId: string \| null }`                                                                              | ✓   | 同上（null = 移到队尾）                                                                                                                                                                                                                                                                                                   | 同上                                                                                                                                                                                    |
+| `deleteQueueItem`      | `{ queueItemId: string }`                                                                                                                 | ✓   | 同上                                                                                                                                                                                                                                                                                                                      | 同上                                                                                                                                                                                    |
+| `setAutoDrain`         | `{ autoDrain: boolean }`                                                                                                                  | ✓   | queue.autoDrain 更新（held 恢复入口，G-07）                                                                                                                                                                                                                                                                               | `heldQueueInputRequiresChoice` 语境                                                                                                                                                     |
+| `resolveInteraction`   | `{ interactionId: string; answer: { optionId?: string; freeText?: string } }`                                                             | –   | 该项从 pendingInteractions 消失；toolCall row 状态推进                                                                                                                                                                                                                                                                    | 先到先得，晚到 noop                                                                                                                                                                     |
+| `switchModelConfig`    | `{ provider: string; model: string; thought: string }`                                                                                    | ✓   | config 整体替换；下一 turn 起按 provider/model 身份变化生成 modelChange marker；thought-only 不产 marker                                                                                                                                                                                                                  | `sessionConfigScoped` / PB-AUTO-COMP-MODEL-N06                                                                                                                                          |
+| `setFollowupMode`      | `{ mode: "queue" \| "guide" }`                                                                                                            | ✓   | config.followupMode 更新                                                                                                                                                                                                                                                                                                  | `followupInputModeExplicit`                                                                                                                                                             |
+| `resumeGoal`           | `{}`                                                                                                                                      | ✓   | goal.status paused→active（G-07）                                                                                                                                                                                                                                                                                         | `stopPausesActiveGoalTarget` 的逆操作                                                                                                                                                   |
+| `cancelBackgroundWork` | `{ workId: string }`                                                                                                                      | –   | 对应 BackgroundWorkSummary → cancelled；不改 sessionEnded                                                                                                                                                                                                                                                                 | `backgroundWorkDoesNotBlockSessionEnd`                                                                                                                                                  |
+| `renameSession`        | `{ title: string }`                                                                                                                       | –   | sessions-index 的 SessionSummary.title 更新                                                                                                                                                                                                                                                                               | –                                                                                                                                                                                       |
+| `deleteSession`        | `{}`                                                                                                                                      | –   | sessions-index `session.removed`；对已订阅客户端：订阅终止信号 + pane 回空态（G-07 联动清理由客户端执行本地态 GC）                                                                                                                                                                                                        | –                                                                                                                                                                                       |
 
 ### 6.5 附件上行（G-07）
 

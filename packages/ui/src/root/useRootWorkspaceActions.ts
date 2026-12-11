@@ -22,6 +22,9 @@ import { resolveLogoutProviderFamilyDomain } from "@/lib/providerFamilyDomainSet
 import { isRendererReloadNavigation } from "@/lib/rendererNavigation.js";
 import { parseWslUncWorkspacePath } from "@/lib/wslUncWorkspace.js";
 import { logger } from "@/logger.js";
+import { toast } from "@/components/ui/toast.js";
+import { formatRemoteWorkspaceActionError } from "@/lib/remoteConnectionPresentation.js";
+import { ensureTaskNavigationWorkspace } from "@/app-shell/taskNavigationWorkspace.js";
 import { useComposerClientNamespace } from "@/hooks/useServices.js";
 import {
   resolveComposerScope,
@@ -91,6 +94,7 @@ export function useRootWorkspaceActions({
   activeWorkspacePath,
   activeWorkspaceIdentity,
   supportsSettings,
+  isDesktop = false,
   allowOpenWorkspace,
   preferDirectoryBrowser,
   openDirectoryBrowser,
@@ -99,6 +103,7 @@ export function useRootWorkspaceActions({
   setOAuthError,
   setUser,
   onProviderFamilyDomainClearedAfterLogout,
+  setLogoutRelaunchPending,
   userId,
   onOpenRemoteConnection,
   openRemoteProjectWorkspace,
@@ -113,6 +118,7 @@ export function useRootWorkspaceActions({
   activeWorkspacePath: string | null;
   activeWorkspaceIdentity: string | null;
   supportsSettings: boolean;
+  isDesktop?: boolean;
   allowOpenWorkspace: NonNullable<RootProps["allowOpenWorkspace"]>;
   preferDirectoryBrowser: boolean;
   openDirectoryBrowser?: () => void;
@@ -121,6 +127,8 @@ export function useRootWorkspaceActions({
   setOAuthError: (error: string | null) => void;
   setUser: (user: UserInfo | null) => void;
   onProviderFamilyDomainClearedAfterLogout?: () => void;
+  /** 桌面端退出流程露出登录入口前到 App 重启的阻断态；为 true 时 Root 只渲染启动画面。 */
+  setLogoutRelaunchPending: (pending: boolean) => void;
   userId?: string;
   onOpenRemoteConnection?: (preference?: RemoteConnectionOpenPreference) => void;
   openRemoteProjectWorkspace?: (target: {
@@ -340,7 +348,23 @@ export function useRootWorkspaceActions({
                     (newTaskTarget.workspaceIdentity?.trim() || newTaskTarget.workspacePath),
               )?.projectId ?? undefined)
             : (workspace.draftProjectId ?? undefined);
-          if (hostId && !projectId) throw new Error("project.remote-project-required");
+          if (projectId && (!hostId || hostId === "local")) {
+            // 软删除保留历史 project_id；把它直接继承给新任务会报 not-found 并停在旧页。
+            // 只继承同 Host 的有效项目，草稿也复验；读取失败仍报错，不冒充项目已删除。
+            const projects = tree?.projects ?? (await services.projectService?.readProjects());
+            if (!projects) throw new Error("project.service-unavailable");
+            if (
+              !projects.some(
+                (project) =>
+                  project.id === projectId && project.hostId === "local" && !project.deleted,
+              )
+            ) {
+              logger.debug("[Root] 新任务不继承已删除的本地项目", { projectId });
+              projectId = undefined;
+            }
+          }
+          if (hostId && hostId !== "local" && !projectId)
+            throw new Error("project.remote-project-required");
         }
         if (!isCurrent()) return;
         if (workbenchGroupClientMode === "web-remote-replayable") {
@@ -399,12 +423,30 @@ export function useRootWorkspaceActions({
       } catch (error) {
         if (!isCurrent()) return;
         logger.error("[Root] 准备新任务失败", error);
-        if (typeof request === "object") request.onError?.(error);
-        setWorkspaceActionError(error instanceof Error ? error.message : String(error));
+        if (typeof request === "object" && request.onError) request.onError(error);
+        else {
+          // 原因：原错误状态无人展示，目录移走后顶部新建和快捷键只会静默失败。
+          // 在仍有效的动作出口反馈；有 onError 的调用方继续负责展示，避免重复提示。
+          // 手机 bridge 返回普通错误对象，不能用 instanceof Error 丢掉 message。
+          const message =
+            error &&
+            typeof error === "object" &&
+            "message" in error &&
+            typeof error.message === "string"
+              ? error.message
+              : String(error);
+          // 远程 workspace 报错带公开错误码时按码翻译，不再原样显示 message（见 formatRemoteWorkspaceActionError）。
+          toast(
+            message === "project.primaryRootMissing" || message === "project.primaryRootUnavailable"
+              ? intl.formatMessage({ id: message })
+              : formatRemoteWorkspaceActionError(error, intl.formatMessage),
+          );
+        }
       }
     },
     [
       services.projectService,
+      intl,
       composerClientNamespace,
       activeWorkspacePath,
       activeWorkspaceIdentity,
@@ -479,20 +521,34 @@ export function useRootWorkspaceActions({
       providerFamilyDomainUpdatedAt: Date.now(),
       providerFamilyDomainMigrated: true,
     });
-    if (!nextProviderFamilyDomain) {
-      onProviderFamilyDomainClearedAfterLogout?.();
+    // Bug 原因：OAuth flow 只保存在当前 Host 内存中。旧流程在下面打开登录页、setUser(null) 后就露出
+    // 登录入口，约 1.5 秒后才执行 RelaunchApp；用户在这段时间发起的登录随 Host 退出丢失，浏览器
+    // 授权完成后新进程只能报“OAuth state 不匹配或已过期”。桌面端在登录入口出现之前进入退出中
+    // 阻断态，直到 App 重启。阻断态会卸载工作区，所以不在确认时就进入：更早的步骤失败时保持原界面，
+    // 不丢失仅存于内存的界面状态。Web 的 RelaunchApp 是 no-op，退出后直接展示登录入口，不进入阻断态。
+    if (isDesktop) setLogoutRelaunchPending(true);
+    try {
+      if (!nextProviderFamilyDomain) {
+        onProviderFamilyDomainClearedAfterLogout?.();
+      }
+      // ZAI/BigModel provider 已恢复为 App 登录镜像。
+      // 派生 Coding/Start key 由 OAuth logout 的 host hook 统一清理，Root 只负责刷新展示态。
+      setOAuthError(null);
+      setUser(null);
+      // 退出登录后刷新 Account Source 与 Registry，避免继续展示退出前的 Provider 状态。
+      await refreshProviderState();
+      // Coding Plan 官网 webview 使用独立持久 partition，App logout 必须同步清理。
+      await platform.executeDesktopCommand(DesktopCommandIds.ClearCodingPlanWebviewStorage);
+      await platform.executeDesktopCommand(DesktopCommandIds.RelaunchApp);
+    } catch (error) {
+      // 重启前任一步失败都不会再重启；必须解除阻断态，否则界面停在启动画面。
+      // 此时用户已清空，解除后展示登录入口，与修复前失败后的界面一致。
+      setLogoutRelaunchPending(false);
+      throw error;
     }
-    // ZAI/BigModel provider 已恢复为 App 登录镜像。
-    // 派生 Coding/Start key 由 OAuth logout 的 host hook 统一清理，Root 只负责刷新展示态。
-    setOAuthError(null);
-    setUser(null);
-    // 退出登录后刷新 Account Source 与 Registry，避免继续展示退出前的 Provider 状态。
-    await refreshProviderState();
-    // Coding Plan 官网 webview 使用独立持久 partition，App logout 必须同步清理。
-    await platform.executeDesktopCommand(DesktopCommandIds.ClearCodingPlanWebviewStorage);
-    await platform.executeDesktopCommand(DesktopCommandIds.RelaunchApp);
   }, [
     intl,
+    isDesktop,
     requestConfirmation,
     refreshProviderState,
     onProviderFamilyDomainClearedAfterLogout,
@@ -500,6 +556,7 @@ export function useRootWorkspaceActions({
     services.oauthService,
     services.modelSelectionService,
     services.settingService,
+    setLogoutRelaunchPending,
     setOAuthError,
     setUser,
     updateAppSettings,
@@ -507,8 +564,29 @@ export function useRootWorkspaceActions({
   ]);
 
   const handleSelectProject = useCallback(
-    async (path: string) => {
+    async (path: string, activateOtherWindow = true) => {
       logger.info("[Root] handleSelectProject called with path:", path);
+      const sequence = ++navigationSequence.current;
+      const origin = tabStoreApi.getState();
+      const readOriginDraft = () =>
+        origin.activeWorkspacePath
+          ? useZCodeSessionStore
+              .getState()
+              .getWorkspaceState(
+                origin.activeWorkspacePath,
+                origin.activeWorkspaceIdentity ?? undefined,
+              )
+          : undefined;
+      const originDraft = readOriginDraft();
+      const isCurrent = () => {
+        const current = readOriginDraft();
+        return (
+          sequence === navigationSequence.current &&
+          tabStoreApi.getState().activeTabId === origin.activeTabId &&
+          current?.activeTaskId === originDraft?.activeTaskId &&
+          current?.draftFocusVersion === originDraft?.draftFocusVersion
+        );
+      };
       try {
         const wslUncWorkspace = parseWslUncWorkspacePath(path);
         if (wslUncWorkspace && onOpenRemoteConnection) {
@@ -536,8 +614,22 @@ export function useRootWorkspaceActions({
           }
         }
 
+        if (!isCurrent()) return;
+        // 项目模型迁移后，单独 addTab 不再赋予项目归属。桌面目录入口必须先由
+        // Host 原子复用/创建项目，再初始化草稿，不能沿用该目录的旧草稿归属。
+        let projectId: string | undefined;
+        if (isDesktop) {
+          if (!services.projectService) throw new Error("project.service-unavailable");
+          projectId = (
+            await services.projectService.saveProject({ roots: [path], reuseExistingRoot: true })
+          ).id;
+        }
+        if (!isCurrent()) return;
         // 桌面端：检查是否已有其他窗口打开了该目录，如果是则激活该窗口对应 tab
-        const result = await platform.activateOrSetWorkspace(path);
+        const result = activateOtherWindow
+          ? await platform.activateOrSetWorkspace(path)
+          : { activated: false };
+        if (!isCurrent()) return;
         if (result.activated) {
           logger.info("[Root] 目录已在其他窗口打开，已激活该窗口对应 tab，跳过重复打开");
           return;
@@ -547,10 +639,13 @@ export function useRootWorkspaceActions({
         addTab(path);
         // 打开 workspace 是 workspace-only 意图，不是“继续上次会话”。
         // 即使命中已存在 tab，也必须清掉该 workspace 的 activeTaskId 并回到单 pane 草稿。
-        startDraftInWorkspace(path);
+        startDraftInWorkspace(path, undefined, projectId ? { projectId } : undefined);
         setWorkspaceActionError(null);
+        logger.info("[Root] 已打开目录", { path, projectId });
       } catch (err) {
+        if (!isCurrent()) return;
         logger.error("[Root] handleSelectProject error:", err);
+        setWorkspaceActionError(err instanceof Error ? err.message : String(err));
       }
     },
     [
@@ -559,9 +654,10 @@ export function useRootWorkspaceActions({
       onOpenRemoteConnection,
       platform,
       requestConfirmation,
-      services.settingService,
+      services.projectService,
+      isDesktop,
       startDraftInWorkspace,
-      supportsSettings,
+      tabStoreApi,
     ],
   );
 
@@ -689,6 +785,32 @@ export function useRootWorkspaceActions({
     }
   }, [activeWorkspaceIdentity, activeWorkspacePath, tabStoreApi]);
 
+  // 设置页（分享管理）跳到指定会话：与自动化「打开会话」共用 workspace 解析，
+  // 远程 tab 未打开时 fail-closed，不凭 identity 伪造远程 tab。
+  const handleOpenTaskFromSettings = useCallback(
+    (target: { workspacePath: string; workspaceIdentity?: string; taskId: string }) => {
+      const workspaceResult = ensureTaskNavigationWorkspace({
+        workspacePath: target.workspacePath,
+        workspaceIdentity: target.workspaceIdentity,
+        activateTabByPath: (workspacePath, options) =>
+          tabStoreApi.getState().activateTabByPath(workspacePath, options),
+        addLocalWorkspaceTab: (workspacePath) => addTab(workspacePath),
+      });
+      if (!workspaceResult.accepted) {
+        logger.warn("[Root] open task from settings rejected", {
+          reason: workspaceResult.reason,
+        });
+        toast(intl.formatMessage({ id: "automations.runs.openSessionFailed" }));
+        return;
+      }
+      useZCodeSessionStore
+        .getState()
+        .setActiveTaskId(target.workspacePath, target.taskId, target.workspaceIdentity);
+      notifyTaskNavigationCommitted(target);
+    },
+    [addTab, intl, tabStoreApi],
+  );
+
   return {
     workspaceActionError,
     setWorkspaceActionError,
@@ -704,5 +826,6 @@ export function useRootWorkspaceActions({
     handleOpenFolderFromWorkspaceMenu,
     handleCreateTask,
     handleBackFromSettings,
+    handleOpenTaskFromSettings,
   };
 }

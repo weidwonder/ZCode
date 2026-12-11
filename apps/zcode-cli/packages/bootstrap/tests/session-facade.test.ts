@@ -38,11 +38,10 @@ describe("session facade shutdown", () => {
   // 关闭次序（apps/zcode-cli/packages/dynamic-workflow/docs/execution-engine.md「Engine ownership」规则二）：dwf 的关闭夹在
   // beginShutdown 与资源关闭之间——前者让结算带出的终态通知被丢掉，后者让子代理还有
   // execution / MCP / store 可用、引擎还有 journal 可写自己那一笔。
-  it("begins shutdown before draining Memory Extraction and closing owned resources", async () => {
+  it("closes all work owners before releasing shared resources", async () => {
     const drainGate = deferred<void>();
     const calls: string[] = [];
-    const drainMemoryExtractions = vi.fn(async (timeoutMs?: number) => {
-      expect(timeoutMs).toBe(60_000);
+    const closeOwnedWork = vi.fn(async () => {
       calls.push("drain:start");
       await drainGate.promise;
       calls.push("drain");
@@ -51,12 +50,15 @@ describe("session facade shutdown", () => {
       closeDynamicWorkflowRuns: async () => {
         calls.push("dwf");
       },
+      closeScriptWorkflowRuns: async () => {
+        calls.push("script");
+      },
       configResult: {
         config: DefaultRuntimeConfig,
         configPort: {} as never,
         sources: {} as never,
       },
-      configuredMcpServers: {},
+      getConfiguredMcpServers: () => ({}),
       executionPort: {
         async close() {
           calls.push("execution");
@@ -85,7 +87,7 @@ describe("session facade shutdown", () => {
         closeBrowserSession: async () => {
           calls.push("browser");
         },
-        drainMemoryExtractions,
+        closeOwnedWork,
         getModelRef: () => ({ providerId: "builtin:zai", modelId: "GLM-5" }),
       } as unknown as AgentRuntime,
       sessionId: createSessionId("session-facade-memory-drain"),
@@ -101,17 +103,18 @@ describe("session facade shutdown", () => {
 
     const closing = facade.close?.();
     await nextTask();
-    expect(calls).toEqual(["shutdown", "drain:start"]);
+    expect(calls).toEqual(["shutdown", "drain:start", "dwf", "script"]);
 
     drainGate.resolve();
     await closing;
 
-    expect(drainMemoryExtractions).toHaveBeenCalledTimes(1);
+    expect(closeOwnedWork).toHaveBeenCalledTimes(1);
     expect(calls).toEqual([
       "shutdown",
       "drain:start",
-      "drain",
       "dwf",
+      "script",
+      "drain",
       "shutdown",
       "browser",
       "execution",
@@ -135,7 +138,7 @@ describe("session facade shutdown", () => {
         configPort: {} as never,
         sources: {} as never,
       },
-      configuredMcpServers: {},
+      getConfiguredMcpServers: () => ({}),
       executionPort: {
         async close() {
           calls.push("execution");
@@ -164,7 +167,7 @@ describe("session facade shutdown", () => {
         closeBrowserSession: async () => {
           calls.push("browser");
         },
-        drainMemoryExtractions: async () => {
+        closeOwnedWork: async () => {
           calls.push("drain");
         },
       } as unknown as AgentRuntime,
@@ -179,7 +182,7 @@ describe("session facade shutdown", () => {
       workingDirectory: "/workspace",
     });
 
-    await facade.close?.();
+    await expect(facade.close?.()).rejects.toBeInstanceOf(AggregateError);
 
     expect(calls).toEqual([
       "shutdown",
@@ -218,6 +221,7 @@ describe("session facade model selection", () => {
       ],
     };
     const saveSessionEntry = vi.fn(async () => {});
+    const markContextCompositionChanged = vi.fn();
     const validateSelection = vi.fn((selection: ModelSelection) =>
       selection.options?.reasoningLevel === "invalid"
         ? {
@@ -234,7 +238,7 @@ describe("session facade model selection", () => {
         configPort: {} as never,
         sources: {} as never,
       },
-      configuredMcpServers: {},
+      getConfiguredMcpServers: () => ({}),
       executionPort: {} as never,
       logger: { info: vi.fn(), warn: vi.fn() } as never,
       loggerFactory: {} as never,
@@ -260,6 +264,7 @@ describe("session facade model selection", () => {
         setSessionModelSelection: (selection: typeof modelSelection) => {
           modelSelection = selection;
         },
+        markContextCompositionChanged,
         updateConfig: vi.fn(),
         recordPendingModelChange: vi.fn(),
       } as unknown as AgentRuntime,
@@ -309,6 +314,88 @@ describe("session facade model selection", () => {
     ).rejects.toThrow("not supported");
     expect(modelSelection.options?.reasoningLevel).toBe("high");
     expect(saveSessionEntry).not.toHaveBeenCalled();
+    // 每次成功换模型都让 context 组成作废并通知；校验失败的那次不算（context-composition.md §3.4）。
+    expect(markContextCompositionChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // ZCT-2109847556412547072：App 在 deferred 会话首条消息前设置档位，entry 写入因 session 行未创建
+  // 而报 FOREIGN KEY；首次持久化会以当时选择补写，因此该时序只记 debug，已持久化会话仍须 warn。
+  it.each([
+    [false, "debug", "session.model_selection.persist_deferred"],
+    [true, "warn", "session.model_selection.persist_failed"],
+  ] as const)("sessionPersisted=%s 时选型写入失败记 %s", async (persisted, level, event) => {
+    let modelSelection: ModelSelection = {
+      providerId: "temporary-provider",
+      modelId: "temporary-model",
+      options: { reasoningLevel: "high" },
+    };
+    const provider = {
+      providerId: "temporary-provider",
+      config: { label: "Temporary", enabled: true },
+      models: [
+        {
+          modelId: "temporary-model",
+          config: { optionSpecs: { reasoningLevel: { values: ["low", "high"] } } },
+        },
+      ],
+    };
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+    const saveSessionEntry = vi.fn(async () => {
+      throw new Error("FOREIGN KEY constraint failed");
+    });
+    const facade = createSessionFacade({
+      configResult: { config: DefaultRuntimeConfig, configPort: {} as never, sources: {} as never },
+      configuredMcpServers: {},
+      executionPort: {} as never,
+      logger: logger as never,
+      loggerFactory: {} as never,
+      localSettingStore: {
+        getProjectPermissionMode: () => null,
+        saveProjectPermissionMode: vi.fn(),
+      },
+      ownsExecutionPort: false,
+      ownsMcpPort: false,
+      ownsSessionStore: false,
+      prepareResume: async () => {},
+      prepareUserExecutionBoundary: async () => {},
+      projectID: createProjectId("session-facade-deferred-selection"),
+      providerRegistry: {
+        getProvider: () => provider,
+        getModel: () => provider.models[0],
+        getView: () => ({ providers: [provider] }),
+        validateSelection: () => ({ ok: true }),
+      } as never,
+      resolveUiLocale: () => "en-US",
+      runtime: {
+        getSessionModelSelection: () => modelSelection,
+        setSessionModelSelection: (selection: ModelSelection) => {
+          modelSelection = selection;
+        },
+        isSessionPersisted: () => persisted,
+        markContextCompositionChanged: vi.fn(),
+        updateConfig: vi.fn(),
+        recordPendingModelChange: vi.fn(),
+      } as unknown as AgentRuntime,
+      sessionId: createSessionId("session-facade-deferred-selection"),
+      sessionStore: { saveSessionEntry } as never,
+      traceContext: { traceId: "trace-deferred-selection" } as never,
+      untrustedProjectMcpServers: new Set(),
+      workingDirectory: "/workspace",
+    });
+
+    // 选型仍在当前 runtime 生效，失败不反向伪装成切换失败。
+    await expect(facade.setThoughtLevel("low")).resolves.toMatchObject({ thoughtLevel: "low" });
+    expect(modelSelection.options?.reasoningLevel).toBe("low");
+    expect(saveSessionEntry).toHaveBeenCalledTimes(1);
+    const other = level === "debug" ? logger.warn : logger.debug;
+    expect(logger[level]).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ event, error: "FOREIGN KEY constraint failed" }),
+    );
+    expect(other).not.toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ event: expect.stringMatching(/^session\.model_selection\./) }),
+    );
   });
 });
 
@@ -323,3 +410,60 @@ function deferred<T>() {
 async function nextTask(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
+
+it("timeout reports failure but retains store until the actual owner drain completes", async () => {
+  vi.useFakeTimers();
+  const drain = deferred<void>();
+  const closeStore = vi.fn();
+  const closeExecution = vi.fn(async () => {});
+  const facade = createSessionFacade({
+    configResult: { config: DefaultRuntimeConfig },
+    runtime: {
+      beginShutdown() {},
+      closeOwnedWork: () => drain.promise,
+      closeBrowserSession: async () => {},
+    },
+    logger: { warn: vi.fn() },
+    ownsSessionStore: true,
+    sessionStore: { close: closeStore },
+    ownsExecutionPort: true,
+    executionPort: { close: closeExecution },
+  } as never);
+  try {
+    const closing = facade.close!();
+    const failed = expect(closing).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(6001);
+    await failed;
+    expect(closeStore).not.toHaveBeenCalled();
+    expect(closeExecution).not.toHaveBeenCalled();
+    drain.resolve();
+    await vi.runAllTimersAsync();
+    expect(closeStore).toHaveBeenCalledOnce();
+    expect(closeExecution).toHaveBeenCalledOnce();
+    await expect(facade.close!()).rejects.toThrow();
+  } finally {
+    drain.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it("lists and connects the current MCP configuration instead of the initial map", async () => {
+  let configured: Record<string, { type: string; command: string }> = {
+    old: { type: "stdio", command: "old" },
+  };
+  const connectServer = vi.fn(async () => ({ status: "connected" }));
+  const facade = createSessionFacade({
+    configResult: { config: DefaultRuntimeConfig },
+    runtime: {},
+    getConfiguredMcpServers: () => configured,
+    mcpPort: { status: async () => ({}), connectServer },
+    traceContext: { traceId: "mcp-config" },
+    workingDirectory: "/workspace",
+  } as never);
+  expect(Object.keys(await facade.listMcpServers())).toEqual(["old"]);
+  configured = { next: { type: "stdio", command: "next" } };
+  expect(Object.keys(await facade.listMcpServers())).toEqual(["next"]);
+  await expect(facade.connectMcpServer("old")).rejects.toThrow("not configured");
+  await facade.connectMcpServer("next");
+  expect(connectServer).toHaveBeenCalledWith("next", configured.next, expect.anything());
+});

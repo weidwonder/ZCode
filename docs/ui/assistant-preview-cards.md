@@ -9,11 +9,23 @@ rendered with the same file-link UI and opening behavior as a Markdown
 `[label](path)` link.
 
 `::zcode-file-citation{...}` remains the canonical syntax emitted by prompts and
-Skills. The renderer also accepts the model compatibility form
-`:zcode-file-citation{...}` with one missing leading colon. This tolerance is
-limited to file citations: both forms share the same parameter parsing, path
-validation, body-link projection, and preview-card eligibility, while other
-directives such as `::code-comment{...}` remain strict.
+Skills. The renderer also accepts the model compatibility forms
+`:zcode-file-citation{...}` (one colon), `:::zcode-file-citation{...}` (three
+colons), and paired smart quotes (`“…”` / `‘…’`) around parameter values. All
+forms share the same parameter parsing, path validation, body-link projection,
+and preview-card eligibility. The same tolerance applies to
+`::code-comment{...}` (see `docs/ui/assistant-code-comment-cards.md`); any
+future directive stays strict unless it opts in explicitly. Opt-in is registered
+once in `packages/ui/src/lib/assistantDirectiveParser.ts`
+(`MODEL_TOLERANT_DIRECTIVE_NAMES`). The code-comment and file-citation streaming
+projections both hold back the name prefixes of the whole list (the
+`visualize` projection keeps its own prefix handling). A single-colon name
+prefix is held back only from `:zcode` / `:code-` (6 characters) onward; shorter
+prefixes such as `:c` … `:code` stay briefly visible so that ordinary text like
+`10:c` is not hidden. A smart-quoted value must close on the same line: a value
+opened with `“` / `‘` that reaches a line break before `”` / `’` makes that
+directive unclosed. It then stays as raw text instead of merging with the next
+directive, and during streaming the text after it is not held back.
 
 ## Scope
 
@@ -21,6 +33,10 @@ directives such as `::code-comment{...}` remain strict.
   WebM, M4V, MP3, WAV, M4A, OGG, Opus, FLAC, and WEBA.
 - Every preview card uses a 24 x 24 px leading icon for website, recognized-file,
   and fallback-file presentation, inside the existing card icon container.
+- The whole card surface is clickable and shows hover feedback by preserving the
+  opaque `bg-card` base and adding the same `bg-hover` token as a translucent
+  overlay (`transition-opacity`), so the card and the summary row below it read
+  as one family of interactive surfaces in every shipped theme.
 - The file type registry owns extension, subtitle, and opening behavior so another
   previewable file type can be added without changing the extraction pipeline.
 - Card extraction supports explicit Markdown file links and plain file path
@@ -162,6 +178,15 @@ Their preview cards are shown only when the terminal row's turn reports an
 unavailable fetch function, reverted result, or failed request yields no Markdown
 or HTML cards. This failure does not suppress DOCX/XLSX/PPTX/PDF/video/audio cards.
 
+A stale-authority rejection (`proto.staleRevision`, `proto.staleLogEpoch`, or
+`proto.staleTarget`) is not treated as a final failure. A turn that has just
+completed can still have its projection revision advanced by trailing events,
+so the query's `baseRevision` may already be outdated when the Agent checks it.
+The card projection keeps Markdown/HTML hidden, waits for the stale recovery,
+and retries the same terminal target up to three times with a short increasing
+delay (150/300/450 ms). Only when those retries are exhausted, or on any other
+error, does the gate settle to "no changed paths".
+
 The turn header's `fileChanges.state` is the authoritative rewind state. When it
 changes to `reverted`, the card projection immediately clears previously loaded
 Markdown/HTML paths and does not wait for a detail query to rediscover the state.
@@ -214,6 +239,19 @@ instead of path existence booleans.
 - Desktop localhost HTTP cards keep the Browser side-pane behavior. When a URL
   maps to a generated HTML file, the backing file must also pass the existence
   check.
+- Localhost URL boundary (APC16): a candidate starts at `http(s)://localhost`
+  or `http(s)://127.0.0.1` only when the host is not followed by a letter,
+  digit, `-`, `_` or `.<letter|digit>`; `http://localhost.example.com/x` and
+  `http://127.0.0.1.nip.io/x` produce no card. The path ends at whitespace,
+  `<`, `>`, `(`, `)`, `]`, a backtick, `"`, `'`, `*`, any general punctuation (U+2000–U+206F, e.g. `— … “ ” ‘ ’`),
+  any CJK punctuation (U+3000–U+303F, e.g. `、。「」【】《》〈〉` and the
+  ideographic space) and any fullwidth form (U+FF00–U+FFEF, e.g. `（）！，：；？`).
+  This matches the reply-body bare-link CJK boundary. Han characters are not a
+  boundary, so `http://localhost:3000/报告.html` stays whole; a URL followed
+  directly by Han text with no punctuation or space still absorbs that text.
+  Trailing `. , ; : ! ?` and emphasis markers are trimmed. The card title comes
+  from the Markdown link label when one points to the same URL, otherwise from
+  the last path segment, otherwise from the host.
 - Desktop local and Desktop remote workspaces support the automatic PPTX open
   because they expose a right-side Preview Pane. Web `/remote` keeps the cards
   visible, but does not auto-open when the current surface has no usable right-
@@ -241,15 +279,60 @@ instead of path existence booleans.
 
 ## Card action menus
 
-The entire card supports a context menu. The existing Open button and dropdown retain their original labels, flat
-application list, width and path-action order. Only the card context menu adds
-new actions; both entry points reuse the same opening handlers. File context
-menus offer Preview, Open (the system default application), an Open with submenu,
-then copying relative and absolute paths. The context menu omits Open containing
-folder and its separator. Chinese labels are 预览 and 打开.
+The entire card supports a context menu. The entire card surface — blank space,
+icon, title, and subtitle — is one transparent full-card button that triggers the
+same in-app preview action as the Open primary button. The right-side Open and
+dropdown controls render above that transparent button, so one click never fires
+the card action and a control action at the same time. When the preview action is
+unavailable, the transparent button is disabled together with the Open button.
+Because the surface is a real `<button>`, Tab focus and Enter or Space activation
+work without extra handlers, and its accessible name is the Open label plus the
+card title (Chinese: `打开 {title}`). The existing Open button and dropdown retain their original labels, flat
+application list and width; both entry points reuse the same opening handlers.
+File context menus offer Preview, Open (the system default application), an Open
+with submenu, then the reveal entry described below, then copying relative and
+absolute paths. The legacy Open containing folder entry and its separator stay
+omitted. Chinese labels are 预览 and 打开.
 Website cards use the same Preview and Open labels for side-pane and browser
 actions, followed by copying the URL; file-backed local HTML additionally offers path actions.
 The card primary button continues to read Open for all card types.
+
+Both the card context menu and the Open dropdown offer one reveal entry that
+locates the card's local file in the platform file manager: on macOS / Windows it
+opens the parent folder with the file selected (falling back to opening the folder
+if selection fails); on Linux it opens the parent folder. The label follows the platform: `Open in Finder` / `在 Finder 中打开` on
+macOS, Explorer on Windows, and the generic file manager label elsewhere. The
+entry is shown only when the card has a local file the current Host can reveal:
+
+| Card                                                                       | Reveal path                          | Entry                        |
+| -------------------------------------------------------------------------- | ------------------------------------ | ---------------------------- |
+| File card (Office/PDF/media/Markdown)                                      | the card path                        | shown on desktop local / WSL |
+| `file://` HTML website card                                                | `localPath`                          | shown                        |
+| localhost website card whose URL path maps to an HTML written in this turn | `sourcePath` (the mapped `filePath`) | shown                        |
+| Plain URL, or any card in a remote (SSH/Docker/Web remote) workspace       | none                                 | omitted                      |
+
+The localhost-to-HTML mapping reuses the current-turn fileChanges gate, so it
+applies only when the reply also references that HTML path (the HTML card itself
+is then suppressed by the localhost rule). A reply that contains only the URL
+yields a plain URL card without `sourcePath`.
+
+`sourcePath` is used only for reveal. Opening a localhost card always passes the
+original URL to the Browser, never the `file://` source, so routes and dynamic
+content keep working. In the dropdown the reveal entry follows Open externally for
+website cards and follows the application list for file cards.
+
+Assistant body file links (`MessageFileLink`, the Markdown / citation link
+rendered inside the reply text, not a card) offer the same platform reveal item
+in their context menu. Order: Open, the application group (file associations for
+files, workspace editors for directories), a separator, then the reveal item,
+then Save as… (files only) and the path actions. A file link reveals the file in
+its parent folder with the file selected (`OpenInEditor` `finder` / `explorer`,
+`pathKind: "file"`; Linux or a failed locate falls back to opening the parent
+folder). A directory link (stat result, or an explicit trailing slash before stat
+returns) opens that directory itself through `OpenInFileManager`, never a
+select-file request. Visibility follows `useFileContextActions.canRevealInFileManager`
+like the card menus: local workspaces and WSL show it (WSL goes through
+`explorer` with the UNC path), SSH / Docker / other remote workspaces and Web hide it.
 
 Native file actions require the platform's explicit `canOpenLocalFiles` capability.
 Web and mobile omit them. Remote files never use the local default application;
@@ -259,7 +342,7 @@ choices display a disabled loading row. Preview keeps the existing scoped source
 and mobile pane presentation.
 
 ```text
-card context menu / unchanged Open dropdown
+card context menu / unified file-application dropdown
               -> shared action owner (OpenSplitButton)
               -> existing preview callback / platform port / file action hook
 ```
@@ -270,8 +353,53 @@ remain unchanged. Async app discovery is scoped to the target and ignores stale
 results after the target changes or unmounts. Both menus reuse the design system
 primitives, keyboard navigation, light/dark tokens and localized labels.
 
-APC14 acceptance: right-click a real Office card, verify its dropdown remains unchanged,
-assert the compact labels and absence of the directory entry, preview the file,
-and verify the default-app shell call with a mock. Focused
-component tests cover website links, HTML paths, unavailable preview, Web and
-remote-native capability exclusion.
+APC14 acceptance: right-click a real Office card, verify accessible application names,
+explicit default-first ordering, first-three plus More grouping and that the legacy
+Open containing folder entry stays omitted (the platform reveal entry is APC15).
+Exercise 0/1/3/10 candidates with an isolated main IPC fixture, preview the file,
+and verify the selected application ID and file target at the IPC boundary.
+For each candidate count, the local-workspace Open dropdown shows the platform
+file-manager item ("Open in Finder" / "Open in File Explorer" / "Open in File Manager")
+exactly once, after the application group and directly before Save as; the card
+context menu shows the same item (APC15). Clicking it on macOS / Windows sends exactly one `OpenInEditor` request
+(`finder` / `explorer`, the file path, `pathKind: "file"`) so the file manager
+opens the parent folder with the file selected; on Linux it sends exactly one
+`OpenInFileManager` request with the parent directory. No application-open
+request is sent.
+The fixture does not claim native enumeration, external application launch or
+a real file-manager window. Remote (SSH/Docker hidden, WSL shown) and Web
+(hidden) visibility are not covered by APC14.
+APC15 acceptance (macOS only; other platforms skip): with the main-process
+file-manager IPC replaced by an isolated probe, (a) a DOCX card's context menu
+and dropdown each send one `OpenInEditor` finder request for the file
+(`pathKind: "file"`), while a plain localhost URL card has an existing dropdown
+and neither menu offers the entry; (b) a localhost card whose URL path maps to an
+HTML written by this turn sends the same request for that HTML from both menus,
+and clicking the card still opens the original URL in the Browser; (c) in the reply
+body, right-clicking a Markdown link to the local DOCX shows the entry exactly once,
+after the application group and directly before Save as, and clicking it sends one
+`OpenInEditor("finder", <path>, {pathKind: "file"})` with no `OpenInFileManager`
+and no application-open request, while right-clicking a Markdown link to its folder
+(no Save as) sends one `OpenInFileManager(<dir>)` and no further select-file request.
+Windows/Linux labels and remote workspaces are not covered by this case.
+APC17 acceptance: with an isolated main-process probe that delays
+`getFileApplications`, right-clicking a file card never shows a single Loading
+row. A cold query renders placeholder rows sized like the final group (first three
+plus More, predicted from the last count for that extension), so the file-manager
+item keeps the same position when the list arrives. Reopening the same file shows
+the cached list at once and the background refresh does not move the item. If the refresh changes the menu height,
+the menu carries `data-layout-settling` for 400 ms and ignores pointer clicks on
+items whose position changed in that window (the menu stays open); items that did
+not move, and keyboard activation, are not blocked.
+Browser acceptance (`packages/ui/test/browser/manual-review/pending/preview-card-actions.test.mjs`)
+covers the whole-card click contract for file and website cards: clicking the
+card body previews exactly once, clicking the Open button previews exactly
+once, clicking the dropdown trigger only expands the menu, and the overlay
+button supports Enter and Space activation. PCA07 renders the real preview card
+and change-summary header in light, dark, Zai Light, and Zai Dark themes.
+It compares screenshot pixels after hover transitions settle, requires equal
+hover colors and an unchanged opaque card base, checks that dark-theme hover
+brightens the card, and repeats the card-body click assertion in every theme.
+APC E2E exercises the card body
+click on a localhost website card (APC01) and a Markdown file card (APC05)
+alongside the existing Open-button path.

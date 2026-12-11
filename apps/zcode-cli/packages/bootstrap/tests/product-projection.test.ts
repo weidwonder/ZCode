@@ -1,3 +1,7 @@
+import {
+  readConversationFileChangesFromEvents,
+  buildColdFileChangeSummaries,
+} from "../src/zcode-protocol-v4/cold-file-change-summaries.js";
 // ProductProjection 黄金测试首批（M2，docs/v4-refactor/13-golden-test-mapping）。
 // 形态：事件序列进、投影断言出（L1）。测试名携带 catalog 组别，供 coverage matrix 对账。
 import { describe, expect, it, vi } from "vitest";
@@ -9,7 +13,7 @@ import type {
   TraceId,
   TurnId,
 } from "@zcode/contracts";
-import { HookEventName, SessionEventType } from "@zcode/contracts";
+import { HookEventName, SessionEventType, ModelErrorCode } from "@zcode/contracts";
 import type {
   ConversationDelta,
   ConversationSnapshot,
@@ -602,6 +606,100 @@ describe("ProductProjection 黄金测试（L1）", () => {
       "assistant-cua",
     );
     expect(rows.find((row) => row.kind === "toolCall")?.assistantResponseId).toBe("assistant-cua");
+  });
+
+  it("projects the submitted model, mode and Plan onto the user input row", () => {
+    // docs/ui/composer-edit-mode.md：编辑最后一条消息时工具栏载入它提交时的配置，与排队项编辑一致。
+    // 配置来自该输入的 canonical intent；旧输入没有这些字段时行上也不带，前端沿用当前配置。
+    const modelSelection = {
+      providerId: "provider-a",
+      modelId: "model-a",
+      options: { reasoningLevel: "high" },
+    };
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 });
+    log.push(
+      SessionEventType.TurnStarted,
+      {
+        turnNumber: 1,
+        input: "with config",
+        inputId: "command-with-config",
+        intent: {
+          sourceCommandId: "command-with-config",
+          kind: "sendText",
+          text: "with config",
+          admissionSeq: 1,
+          admittedAt: 10,
+          requestedDelivery: "startNow",
+          admittedDelivery: "startNow",
+          modelSelection,
+          mode: "yolo",
+          planEnabled: true,
+        },
+      },
+      { turnId: "turn-config" },
+    );
+    log.push(
+      SessionEventType.TurnStarted,
+      { turnNumber: 2, input: "legacy input" },
+      { turnId: "turn-legacy" },
+    );
+
+    const userRows = runAll(log.events)
+      .projection.getSnapshot()
+      .rows.window.filter((row) => row.kind === "userInput");
+    expect(userRows[0]).toMatchObject({ modelSelection, mode: "yolo", planEnabled: true });
+    expect(userRows[1]).not.toHaveProperty("modelSelection");
+    expect(userRows[1]).not.toHaveProperty("mode");
+    expect(userRows[1]).not.toHaveProperty("planEnabled");
+  });
+
+  it("projects the submitted config onto user rows drained from the queue or guide", () => {
+    // 队列续跑/guide 注入的 real-user 行同样可编辑；提交配置必须与 TurnStarted 行一致投影，
+    // 否则编辑时会误当作旧消息而沿用当前工具栏（MR 3454 评审 CR-01）。
+    const turnId = "turn-drain-config";
+    const modelSelection = { providerId: "provider-a", modelId: "model-a" };
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 1000 });
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "hi" }, { turnId });
+    log.push(
+      SessionEventType.TurnSteerDrained,
+      {
+        pendingInputIds: ["pi-config"],
+        targetTurnId: turnId,
+        injectedMessageIds: ["message-config"],
+        drainedInputs: [
+          {
+            pendingInputId: "pi-config",
+            messageId: "message-config",
+            text: "drained with config",
+            delivery: "guide",
+            intent: {
+              sourceCommandId: "command-config",
+              queueItemId: "pi-config",
+              clientId: "desktop",
+              kind: "sendText",
+              admissionSeq: 1,
+              admittedAt: 10,
+              requestedDelivery: "guide",
+              admittedDelivery: "guide",
+              modelSelection,
+              mode: "yolo",
+              planEnabled: true,
+            },
+          },
+        ],
+      },
+      { turnId },
+    );
+
+    expect(runAll(log.events).projection.getSnapshot().rows.window.at(-1)).toMatchObject({
+      kind: "userInput",
+      text: "drained with config",
+      modelSelection,
+      mode: "yolo",
+      planEnabled: true,
+    });
   });
 
   it("preserves topic originals and attachment ownership when replaying accepted turn events", () => {
@@ -1408,6 +1506,198 @@ describe("ProductProjection 黄金测试（L1）", () => {
         message: error,
       },
       output: { text: result },
+      status: "error",
+    });
+  });
+
+  it("BG26：不带 <error> 的失败通知按 originMeta.subagentResult 取失败原因，不解析 summary", () => {
+    const turnId = "turn-agent-launch";
+    const toolCallId = "tool-agent-rate-limit";
+    const error = "Requests are too frequent. Request id: bg26";
+    // 失败通知不带 <error>；失败原文由 originMeta.subagentResult 结构化下发，
+    // hover 只显示 provider 原文。
+    const summary = `Agent "分析世界杯" failed: ${error}`;
+    const notification = [
+      "<task-notification>",
+      `<tool-use-id>${toolCallId}</tool-use-id>`,
+      "<status>failed</status>",
+      `<summary>${summary}</summary>`,
+      "</task-notification>",
+    ].join("\n");
+    const toolRowFor = (originMeta?: Record<string, unknown>) => {
+      const log = new EventLog();
+      log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 1000 });
+      log.push(
+        SessionEventType.TurnStarted,
+        { turnNumber: 1, input: "launch agent", messageId: "user-agent-launch" },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.ToolCallScheduled,
+        {
+          toolCallId,
+          toolName: "Agent",
+          input: {
+            description: "分析世界杯",
+            run_in_background: true,
+            subagent_type: "general-purpose",
+          },
+          schedule: { parallelGroups: [[toolCallId]], executionOrder: [toolCallId] },
+        },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.ToolCallStarted,
+        { toolCallId, toolName: "Agent", startedAt: new Date(1_700_000_003_000) },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.ToolCallResult,
+        {
+          toolCallId,
+          result: { success: true, content: "Async agent launched successfully." },
+          duration: 1,
+        },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.TurnComplete,
+        { response: "", tokenCount: 0, toolCallCount: 1, duration: 1, resultType: "success" },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.TurnStarted,
+        {
+          turnNumber: 2,
+          input: notification,
+          inputSource: "background_task",
+          inputVisibility: "model-only",
+          messageId: "user-agent-notification",
+          ...(originMeta ? { originMeta } : {}),
+        },
+        { turnId: "turn-agent-notification" },
+      );
+
+      const rows = runAll(log.events).projection.getSnapshot().rows.window;
+      expect(rows.filter((row) => row.kind === "userInput")).toHaveLength(1);
+      return rows.find((row) => row.kind === "toolCall" && row.toolCallId === toolCallId);
+    };
+
+    expect(
+      toolRowFor({
+        backgroundSource: "subagent",
+        workId: "agent-bg26",
+        title: "分析世界杯",
+        subagentResult: { status: "failed", error },
+      }),
+    ).toMatchObject({
+      error: { code: "fault.runtime.backgroundTaskFailed", message: error },
+      output: { text: summary },
+      status: "error",
+    });
+    // 产品数据不依赖模型可见文案：没有结构化结果（合并轮）时不从 summary 猜原因，
+    // 失败详情退回整句 summary。
+    expect(toolRowFor()).toMatchObject({
+      error: { code: "fault.runtime.backgroundTaskFailed", message: summary },
+      status: "error",
+    });
+  });
+
+  it("BG26：合并通知按块投影，失败任务不读下一条通知的结果", () => {
+    const turnId = "turn-agent-launch";
+    const failedSummary = 'Agent "A" failed: Permission denied';
+    const partialFailedSummary = 'Agent "C" failed: Requests are too frequent.';
+    const notification = (toolCallId: string, lines: string[]) =>
+      [
+        "<task-notification>",
+        `<tool-use-id>${toolCallId}</tool-use-id>`,
+        ...lines,
+        "</task-notification>",
+      ].join("\n");
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 1000 });
+    log.push(
+      SessionEventType.TurnStarted,
+      { turnNumber: 1, input: "launch agents", messageId: "user-agent-launch" },
+      { turnId },
+    );
+    for (const toolCallId of ["tool-agent-a", "tool-agent-b", "tool-agent-c"]) {
+      log.push(
+        SessionEventType.ToolCallScheduled,
+        {
+          toolCallId,
+          toolName: "Agent",
+          input: {
+            description: toolCallId,
+            run_in_background: true,
+            subagent_type: "general-purpose",
+          },
+          schedule: { parallelGroups: [[toolCallId]], executionOrder: [toolCallId] },
+        },
+        { turnId },
+      );
+      log.push(
+        SessionEventType.ToolCallResult,
+        {
+          toolCallId,
+          result: { success: true, content: "Async agent launched successfully." },
+          duration: 1,
+        },
+        { turnId },
+      );
+    }
+    log.push(
+      SessionEventType.TurnComplete,
+      { response: "", tokenCount: 0, toolCallCount: 3, duration: 1, resultType: "success" },
+      { turnId },
+    );
+    // 合并轮的 originMeta 只有基字段，没有逐任务的结构化结果。
+    log.push(
+      SessionEventType.TurnStarted,
+      {
+        turnNumber: 2,
+        input: [
+          notification("tool-agent-a", [
+            "<status>failed</status>",
+            `<summary>${failedSummary}</summary>`,
+          ]),
+          notification("tool-agent-b", [
+            "<status>completed</status>",
+            '<summary>Agent "B" finished</summary>',
+            "<result>Tests passed</result>",
+          ]),
+          // local agent 失败通知带 <note>，<result> 是只给模型的部分报告。
+          notification("tool-agent-c", [
+            "<status>failed</status>",
+            `<summary>${partialFailedSummary}</summary>`,
+            "<note>A task-notification fires each time this agent stops.</note>",
+            "<result>Interim findings: module A.</result>",
+          ]),
+        ].join("\n\n"),
+        inputSource: "background_task",
+        inputVisibility: "model-only",
+        messageId: "user-agent-notification",
+        originMeta: { backgroundSource: "subagent", workId: "agent-a", title: "A · B" },
+      },
+      { turnId: "turn-agent-notification" },
+    );
+
+    const rows = runAll(log.events).projection.getSnapshot().rows.window;
+    const toolRow = (toolCallId: string) =>
+      rows.find((row) => row.kind === "toolCall" && row.toolCallId === toolCallId);
+    expect(toolRow("tool-agent-a")).toMatchObject({
+      error: { code: "fault.runtime.backgroundTaskFailed", message: failedSummary },
+      output: { text: failedSummary },
+      status: "error",
+    });
+    expect(toolRow("tool-agent-b")).toMatchObject({
+      output: { text: "Tests passed" },
+      status: "success",
+    });
+    // 回归：失败原因不能退到部分报告，卡片 output 与 hover 仍是这条通知自己的 summary。
+    expect(toolRow("tool-agent-c")).toMatchObject({
+      error: { code: "fault.runtime.backgroundTaskFailed", message: partialFailedSummary },
+      output: { text: partialFailedSummary },
       status: "error",
     });
   });
@@ -3860,6 +4150,30 @@ describe("V4 API 重试状态投影", () => {
     };
   }
 
+  it("配置读取重试保留错误类别，桌面与手机使用同一状态", () => {
+    const { log, projection } = runningProjection();
+    const deltas = projection.applyEvent(
+      log.push(
+        SessionEventType.ModelNetworkStatus,
+        modelStatus({
+          type: "model_retry_scheduled",
+          delayMs: 2000,
+          nextAttempt: 2,
+          reason: "network_error",
+          errorCode: ModelErrorCode.ModelRequestVerificationConfigNetwork,
+        }),
+        { turnId: "turn-retry-1" },
+      ),
+    );
+    expect(projection.getSnapshot().control.apiRetry?.reasonCode).toBe(
+      "request_verification_config_network",
+    );
+    expect(() => conversationSnapshotSchema.parse(projection.getSnapshot())).not.toThrow();
+    for (const profile of [DELIVERY_PROFILES.continuous, DELIVERY_PROFILES.replayable]) {
+      expect(filterConversationDeltasForProfile(deltas, profile)).toEqual(deltas);
+    }
+  });
+
   it("429 重试在两个 delivery profile 中可见，并保持到首次有效模型进展", () => {
     const { log, projection } = runningProjection();
     const scheduledAt = 1_721_000_000_000;
@@ -4633,6 +4947,165 @@ describe("结构性4：两 profile 终态一致", () => {
         status: "success",
       }),
     );
+  });
+
+  it("M07n：立即发送把等待审批的前台子代理转后台，父轮结束后审批仍待处理", () => {
+    // 事件顺序取自 core 运行时：child 的审批经镜像进入父会话，立即发送后 Agent 返回 async_launched，
+    // 旧轮以 cancelled 结束、新轮正常结束；child 仍在等用户作答，父界面必须继续显示这条审批。
+    const turnId = "turn-send-now-approval";
+    const parentToolCallId = "call_parent_agent_approval";
+    const agentId = "agent-approval";
+    const childSessionId = "session-child-approval";
+    const childToolCallId = `tool_subagent_${agentId}_call_child_ask`;
+    const mirrored = {
+      agentId,
+      agentType: "general-purpose",
+      childSessionId,
+      childToolCallId: "call_child_ask",
+      description: "Ask from child",
+      parentToolCallId,
+      source: "subagent",
+    };
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 1000 });
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "ask via agent" }, { turnId });
+    log.push(
+      SessionEventType.ToolCallScheduled,
+      {
+        toolCallId: parentToolCallId,
+        toolName: "Agent",
+        input: { description: "Ask from child", prompt: "Ask the user" },
+        schedule: { parallelGroups: [[parentToolCallId]], executionOrder: [parentToolCallId] },
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.ToolCallStarted,
+      { toolCallId: parentToolCallId, toolName: "Agent", startedAt: new Date() },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.SubagentSpawned,
+      {
+        agentId,
+        agentType: "general-purpose",
+        childSessionId,
+        description: "Ask from child",
+        parentToolCallId,
+        status: "running",
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.ToolCallScheduled,
+      {
+        ...mirrored,
+        toolCallId: childToolCallId,
+        toolName: "AskUserQuestion",
+        input: { questions: [{ question: "Which path?", header: "Path", options: [] }] },
+        schedule: { parallelGroups: [[childToolCallId]], executionOrder: [childToolCallId] },
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.PermissionRequested,
+      {
+        requestId: "ask-request-moved",
+        toolCallId: childToolCallId,
+        toolName: "AskUserQuestion",
+        riskLevel: "low",
+        reason: "Tool AskUserQuestion requires user interaction",
+        childSessionId,
+        origin: {
+          kind: "subagent",
+          agentId,
+          agentType: "general-purpose",
+          childSessionId,
+          description: "Ask from child",
+          parentSessionId: "session-1",
+          parentToolCallId,
+          parentTurnId: turnId,
+        },
+        input: {
+          questions: [
+            {
+              question: "Which path?",
+              header: "Path",
+              options: [
+                { label: "A", description: "Use path A" },
+                { label: "B", description: "Use path B" },
+              ],
+            },
+          ],
+        },
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.ToolCallResult,
+      {
+        toolCallId: parentToolCallId,
+        result: { success: true, content: "Async agent launched successfully." },
+        duration: 8,
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.BackgroundTaskStarted,
+      {
+        taskId: agentId,
+        toolCallId: parentToolCallId,
+        toolName: "Agent",
+        taskKind: "subagent",
+        childSessionId,
+        cancellable: true,
+        description: "Ask from child",
+        status: "running",
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.TurnComplete,
+      {
+        response: "",
+        tokenCount: 0,
+        toolCallCount: 0,
+        duration: 30,
+        resultType: "cancelled",
+        preserveQueueAutoDrainOnCancel: true,
+      },
+      { turnId },
+    );
+    log.push(
+      SessionEventType.TurnStarted,
+      { turnNumber: 2, input: "send this now" },
+      { turnId: "turn-send-now" },
+    );
+    log.push(
+      SessionEventType.TurnComplete,
+      { response: "parent reply", tokenCount: 2, toolCallCount: 0, duration: 2 },
+      { turnId: "turn-send-now" },
+    );
+
+    let snapshot = runAll(log.events).projection.getSnapshot();
+    expect(snapshot.pendingInteractions).toHaveLength(1);
+    expect(snapshot.pendingInteractions[0]).toMatchObject({
+      interactionId: "ask-request-moved",
+      kind: "userInput",
+      payload: { toolCallId: childToolCallId, origin: { kind: "subagent", agentId } },
+    });
+    expect(snapshot.backgroundWorks).toContainEqual(
+      expect.objectContaining({ workId: agentId, status: "running" }),
+    );
+
+    // 用户作答后审批收口。
+    log.push(
+      SessionEventType.PermissionResolved,
+      { requestId: "ask-request-moved", toolCallId: childToolCallId, decision: "allow" },
+      { turnId },
+    );
+    snapshot = runAll(log.events).projection.getSnapshot();
+    expect(snapshot.pendingInteractions).toEqual([]);
   });
 
   it("BG26：真实失败 lifecycle 归并 hydration 合成行并补齐 child session 身份", () => {
@@ -6284,7 +6757,18 @@ describe("fork / modelChange marker", () => {
       .getSnapshot()
       .rows.window.find((row) => row.rowId === assistantRow.rowId)!;
     expect(lockedRow.actions?.canEdit).toBeUndefined();
-    expect(lockedAssistantRow.actions?.canFork).toBeUndefined();
+    // compact 锁在 availability.fork，不写进行级 canFork（02-projection「会话锁与行级资格」）。
+    expect(lockedAssistantRow.actions?.canFork).toBe(true);
+    expect(projection.getSnapshot().availability.fork).toEqual({
+      allowed: false,
+      reasonCode: "compactOperationLock",
+    });
+    expect(
+      projection.resolveRowActionTarget(
+        { rowId: assistantRow.rowId, entityId: assistantRow.entityId! },
+        "forkAssistant",
+      ),
+    ).toEqual({ ok: false, status: "rejected", reasonCode: "guard.actionUnavailable" });
     expect(lockedAssistantRow.actions?.canRetry).toBeUndefined();
     expect(projection.getSnapshot().availability.sendQueuedNow).toEqual({
       allowed: false,
@@ -6412,7 +6896,11 @@ describe("fork / modelChange marker", () => {
       const lockedHeader = running.rows.window.find((row) => row.rowId === header.rowId)!;
       const lockedAssistant = running.rows.window.find((row) => row.rowId === assistant.rowId)!;
       expect(running.control.activeWorks.some((work) => work.kind === context.kind)).toBe(true);
-      expect(lockedHeader.actions?.canRewindFiles, context.kind).toBeUndefined();
+      expect(lockedHeader.actions?.canRewindFiles, context.kind).toBe(true);
+      expect(running.availability.rewindFiles, context.kind).toEqual({
+        allowed: false,
+        reasonCode: "fileRewindUnavailable",
+      });
       expect(lockedAssistant.actions?.canRetry, context.kind).toBeUndefined();
       expect(lockedAssistant.actions?.canFork, context.kind).toBe(true);
       expect(projection.resolveRowActionTarget(headerTarget, "applyFileRewind")).toMatchObject({
@@ -6429,6 +6917,41 @@ describe("fork / modelChange marker", () => {
     }
   });
 
+  // ── composer 编辑态冻结：锁进入投影，同 id 重入 queued 不解锁，释放事件解锁 ──
+  it("TurnSteerEditLockChanged：锁投影到 queue item，重入 queued 保留锁，释放后移除", () => {
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 });
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "跑" }, { turnId: "t1" });
+    const queued = {
+      pendingInputId: "q1",
+      input: "第一条",
+      inputPreview: "第一条",
+      inputSize: 9,
+      queueLength: 1,
+      targetTurnId: "t1",
+    };
+    log.push(SessionEventType.TurnSteerQueued, queued, { turnId: "t1" });
+    const lock = { editorId: "editor-a", clientId: "desktop", inputOrigin: "desktop" };
+    log.push(
+      SessionEventType.TurnSteerEditLockChanged,
+      { pendingInputId: "q1", targetTurnId: "t1", editLock: lock },
+      { turnId: "t1" },
+    );
+    const locked = runAll(log.events).projection.getSnapshot();
+    expect(locked.queue.items[0]?.editLock).toEqual(lock);
+    expect(locked.inputRouting.mode).toBe("enqueue");
+    log.push(SessionEventType.TurnSteerQueued, { ...queued, input: "改" }, { turnId: "t1" });
+    expect(runAll(log.events).projection.getSnapshot().queue.items[0]?.editLock).toEqual(lock);
+    log.push(
+      SessionEventType.TurnSteerEditLockChanged,
+      { pendingInputId: "q1", targetTurnId: "t1" },
+      { turnId: "t1" },
+    );
+    const released = runAll(log.events).projection.getSnapshot();
+    expect(released.queue.items[0]).not.toHaveProperty("editLock");
+    expect(released.queue.items[0]?.text).toBe("改");
+  });
+
   // ── M4：queue 单项编辑（同 id 重入 TurnSteerQueued → 原地更新保位）──
   it("A/B：editQueueItem —— 同 queueItemId 重入更新文本且保位", () => {
     const log = new EventLog();
@@ -6442,6 +6965,7 @@ describe("fork / modelChange marker", () => {
         input: "第一条",
         inputPreview: "第一条",
         inputSize: 9,
+        automationId: "automation-queued",
         queueLength: 1,
         targetTurnId: "t1",
         intent: {
@@ -6500,6 +7024,7 @@ describe("fork / modelChange marker", () => {
     expect(items.map((i) => i.queueItemId)).toEqual(["q1", "q2"]);
     expect(items[0]).toMatchObject({
       text: "第一条改",
+      automationId: "automation-queued",
       botGroupSource: { senderId: "member", chatId: "group" },
       sourceCommandId: "command-q1",
       clientId: "mobile-client",
@@ -7589,7 +8114,11 @@ describe("fork / modelChange marker", () => {
     const lockedHeader = projection
       .getSnapshot()
       .rows.window.find((row) => row.rowId === header!.rowId)!;
-    expect(lockedHeader.actions?.canRewindFiles).toBeUndefined();
+    expect(lockedHeader.actions?.canRewindFiles).toBe(true);
+    expect(projection.getSnapshot().availability.rewindFiles).toEqual({
+      allowed: false,
+      reasonCode: "compactOperationLock",
+    });
     expect(projection.resolveRowActionTarget(target, "applyFileRewind")).toEqual({
       ok: false,
       status: "rejected",
@@ -8171,6 +8700,168 @@ describe("P2 productTurn 切分（S1/S3/S5）", () => {
       .filter((row) => row.kind === "assistantText" || row.kind === "userInput")
       .map((row) => (row.kind === "assistantText" || row.kind === "userInput" ? row.text : ""));
     expect(order).toEqual(["问题一", "回答一", "问题二", "回答二"]);
+  });
+
+  it.each([
+    ["一个 drained 事件带两条 guide", true, false],
+    ["每条 guide 各一个 drained 事件（冷恢复形态）", false, false],
+    ["每条 guide 各一个 drained 事件且逐事件原子发布（live 形态）", false, true],
+  ])("M06f：%s时，相邻 guide 共用第一条开启的工作段", (_label, together, atomic) => {
+    const log = new EventLog();
+    const at = (seconds: number) => ({
+      turnId: "turn-1",
+      timestampMs: 1_700_000_000_000 + seconds * 1000,
+    });
+    const text = (delta: string, seconds: number) => {
+      log.push(
+        SessionEventType.ModelStreaming,
+        { kind: "text_start", delta: "", done: false },
+        at(seconds),
+      );
+      log.push(
+        SessionEventType.ModelStreaming,
+        { kind: "text_delta", delta, done: false },
+        at(seconds),
+      );
+      log.push(
+        SessionEventType.ModelStreaming,
+        { kind: "text_end", delta: "", done: false },
+        at(seconds),
+      );
+    };
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 }, at(1));
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "问题一" }, at(2));
+    text("回答一", 3);
+    const guides = ["g1", "g2"].map((id) => ({
+      pendingInputId: `p-${id}`,
+      messageId: `msg-${id}`,
+      text: `引导-${id}`,
+      delivery: "guide" as const,
+    }));
+    const drain = (items: typeof guides) =>
+      log.push(
+        SessionEventType.TurnSteerDrained,
+        {
+          pendingInputIds: items.map((item) => item.pendingInputId),
+          injectedMessageIds: items.map((item) => item.messageId),
+          drainedInputs: items,
+          targetTurnId: "turn-1",
+        },
+        at(7),
+      );
+    if (together) drain(guides);
+    else for (const guide of guides) drain([guide]);
+    text("回答二", 9);
+    log.push(
+      SessionEventType.TurnComplete,
+      { response: "", tokenCount: 0, toolCallCount: 0, duration: 9000, resultType: "success" },
+      at(11),
+    );
+
+    const projection = new ProductProjection("session-1", "epoch-1");
+    for (const event of log.events) {
+      if (atomic) projection.applyEventAtomically(event, () => true);
+      else projection.applyEvent(event);
+    }
+    const rows = projection.getSnapshot().rows.window;
+    expect(rows.find((row) => row.kind === "turnHeader")).toMatchObject({
+      workSegments: [
+        {
+          segmentId: "turn-1:initial",
+          startedAt: 1_700_000_002_000,
+          endedAt: 1_700_000_007_000,
+          activeMs: 5000,
+        },
+        {
+          segmentId: "msg-g1",
+          triggerEntityId: "msg-g1",
+          startedAt: 1_700_000_007_000,
+          endedAt: 1_700_000_011_000,
+          activeMs: 4000,
+        },
+      ],
+    });
+    expect(
+      rows
+        .filter((row) => row.kind === "userInput" || row.kind === "assistantText")
+        .map((row) => (row.kind === "userInput" || row.kind === "assistantText" ? row.text : "")),
+    ).toEqual(["问题一", "回答一", "引导-g1", "引导-g2", "回答二"]);
+  });
+
+  it("M06f：两次取出之间有一个没有可见行的模型 step 时，后一条 guide 开新工作段", () => {
+    const log = new EventLog();
+    const at = (seconds: number) => ({
+      turnId: "turn-1",
+      timestampMs: 1_700_000_000_000 + seconds * 1000,
+    });
+    const guide = (id: string, seconds: number) =>
+      log.push(
+        SessionEventType.TurnSteerDrained,
+        {
+          pendingInputIds: [`p-${id}`],
+          injectedMessageIds: [`msg-${id}`],
+          drainedInputs: [
+            {
+              pendingInputId: `p-${id}`,
+              messageId: `msg-${id}`,
+              text: `引导-${id}`,
+              delivery: "guide" as const,
+            },
+          ],
+          targetTurnId: "turn-1",
+        },
+        at(seconds),
+      );
+    const stream = (kind: string, delta: string, seconds: number) =>
+      log.push(SessionEventType.ModelStreaming, { kind, delta, done: false }, at(seconds));
+    const text = (delta: string, seconds: number) => {
+      stream("text_start", "", seconds);
+      stream("text_delta", delta, seconds);
+      stream("text_end", "", seconds);
+    };
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 }, at(1));
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "问题一" }, at(2));
+    text("回答一", 3);
+    guide("g1", 5);
+    // 这一步只有隐藏内容：没有任何可见行，但它是两次取出之间的模型 step。
+    stream("start", "", 6);
+    log.push(
+      SessionEventType.ModelComplete,
+      {
+        content: "",
+        stopReason: "end_turn",
+        querySource: "main_turn",
+        toolCallCount: 0,
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      },
+      at(6),
+    );
+    guide("g2", 7);
+    text("回答二", 9);
+    log.push(
+      SessionEventType.TurnComplete,
+      { response: "", tokenCount: 0, toolCallCount: 0, duration: 9000, resultType: "success" },
+      at(11),
+    );
+
+    const rows = runAll(log.events).projection.getSnapshot().rows.window;
+    expect(rows.find((row) => row.kind === "turnHeader")).toMatchObject({
+      workSegments: [
+        { segmentId: "turn-1:initial", startedAt: 1_700_000_002_000, endedAt: 1_700_000_005_000 },
+        {
+          segmentId: "msg-g1",
+          triggerEntityId: "msg-g1",
+          startedAt: 1_700_000_005_000,
+          endedAt: 1_700_000_007_000,
+        },
+        {
+          segmentId: "msg-g2",
+          triggerEntityId: "msg-g2",
+          startedAt: 1_700_000_007_000,
+          endedAt: 1_700_000_011_000,
+        },
+      ],
+    });
   });
 
   it("兼容：旧 runtime 事件（无 drainedInputs/delivery）回退 queue 查表，按 followupMode 兜底切轮", () => {
@@ -10241,5 +10932,239 @@ describe("userInput 行的 epilogueStart（热路径）", () => {
     const rows = projection.getSnapshot().rows.window.filter((row) => row.kind === "userInput");
     expect(rows[0]).toMatchObject({ text: "Summarize\n\n---\nStandard", epilogueStart: 9 });
     expect(rows[1]).not.toHaveProperty("epilogueStart");
+  });
+});
+
+describe("ATC latest Agent file changes", () => {
+  it.each(["cancelled", "error"])(
+    "projects file settlement after %s without reopening a finished turn",
+    async (ending) => {
+      for (const checkpointSaved of [false, true]) {
+        const log = new EventLog();
+        const projection = new ProductProjection("session-1", "epoch-1");
+        const apply = (type: SessionEventTypeUnion, payload: unknown, turnId = "turn-1") =>
+          projection.applyEvent(log.push(type, payload, { turnId }));
+        apply(SessionEventType.TurnStarted, { turnNumber: 1, input: "edit", messageId: "user-1" });
+        if (checkpointSaved)
+          apply(SessionEventType.CheckpointCreated, {
+            checkpointId: "cp",
+            messageId: "user-1",
+            scope: "workspace",
+            snapshotRef: "artifact://cp",
+            fileChanges: { files: 1, additions: 1, deletions: 1, version: 1 },
+          });
+        if (ending === "error")
+          apply(SessionEventType.TurnError, {
+            error: { message: "model failed", type: "model_error" },
+          });
+        else apply(SessionEventType.TurnComplete, { resultType: "cancelled" });
+        const before = projection.getSnapshot();
+        const header = before.rows.window.find((row) => row.kind === "turnHeader")!;
+        expect(header.state).not.toBe("running");
+        const summary = {
+          messageId: "user-1",
+          files: 2,
+          additions: 2,
+          deletions: 2,
+          version: 2,
+          items: [
+            {
+              path: "/work/a",
+              additions: 1,
+              deletions: 1,
+              writeCount: 1,
+              checkpointMissing: !checkpointSaved,
+            },
+            { path: "/work/b", additions: 1, deletions: 1, writeCount: 1, checkpointMissing: true },
+          ],
+        };
+        const deltas = apply(SessionEventType.WorkspaceFileChangeSummary, summary);
+        expect(projection.getSnapshot().latestFileChanges).toMatchObject({
+          turnId: "user-1",
+          state: header.state,
+          fileChanges: { files: 2, additions: 2, deletions: 2, version: 2 },
+        });
+        for (const profile of Object.values(DELIVERY_PROFILES)) {
+          const delivered = applyConversationDeltas(
+            before,
+            filterConversationDeltasForProfile(deltas, profile),
+          );
+          expect(delivered.latestFileChanges).toEqual(projection.getSnapshot().latestFileChanges);
+        }
+        const readArtifact = async () =>
+          JSON.stringify({
+            version: 1,
+            kind: "workspace_file_before_change",
+            createdAt: new Date().toISOString(),
+            toolCallId: "a",
+            toolName: "Write",
+            files: [
+              {
+                path: "/work/a",
+                beforeContent: "old\n",
+                afterContent: "new\n",
+                existedBefore: true,
+                structuredPatch: [],
+              },
+            ],
+          });
+        const detail = await readConversationFileChangesFromEvents({
+          events: log.events,
+          messageIds: ["user-1"],
+          readArtifact,
+        });
+        const summaries = await buildColdFileChangeSummaries({
+          events: log.events,
+          messageIds: ["user-1"],
+          readArtifact,
+        });
+        expect(detail).toMatchObject({ files: 2, additions: 2, deletions: 2 });
+        expect(summaries.get("user-1")).toMatchObject({ files: 2, additions: 2, deletions: 2 });
+        const cold = new ProductProjection("session-1", "epoch-2");
+        cold.beginHydrationReplay();
+        for (const event of log.events) cold.applyHydrationEvent(event);
+        cold.completeHydrationReplay();
+        expect(cold.getSnapshot().latestFileChanges?.fileChanges).toEqual(
+          projection.getSnapshot().latestFileChanges?.fileChanges,
+        );
+        apply(
+          SessionEventType.TurnStarted,
+          { turnNumber: 2, input: "explain", messageId: "user-2" },
+          "turn-2",
+        );
+        apply(SessionEventType.WorkspaceFileChangeSummary, { ...summary, version: 1, files: 1 });
+        expect(projection.getSnapshot().latestFileChanges?.fileChanges?.files).toBe(2);
+        apply(SessionEventType.RewindTriggered, {
+          targetMessageId: "user-1",
+          scope: "workspace",
+          reason: "file_summary_rewind",
+        });
+        apply(SessionEventType.WorkspaceFileChangeSummary, { ...summary, version: 3 });
+        expect(projection.getSnapshot().latestFileChanges?.fileChanges?.state).toBe("reverted");
+        const stable = projection.getSnapshot().latestFileChanges;
+        apply(SessionEventType.WorkspaceFileChangeSummary, {
+          ...summary,
+          messageId: "unknown",
+          version: 99,
+        });
+        projection.applyEvent({
+          ...log.push(
+            SessionEventType.WorkspaceFileChangeSummary,
+            { ...summary, version: 99 },
+            { turnId: "turn-1" },
+          ),
+          sessionId: "other-session" as SessionId,
+        });
+        expect(projection.getSnapshot().latestFileChanges).toEqual(stable);
+      }
+    },
+  );
+
+  it("accepts newer final summary after a partial checkpoint failure", () => {
+    const log = new EventLog();
+    const projection = new ProductProjection("session-1", "epoch-1");
+    const apply = (type: SessionEventTypeUnion, payload: unknown) =>
+      projection.applyEvent(log.push(type, payload, { turnId: "turn-1" }));
+    apply(SessionEventType.TurnStarted, { turnNumber: 1, input: "edit", messageId: "user-1" });
+    apply(SessionEventType.CheckpointCreated, {
+      checkpointId: "cp",
+      messageId: "user-1",
+      scope: "workspace",
+      snapshotRef: "artifact://cp",
+      fileChanges: { files: 1, additions: 1, deletions: 1, version: 1 },
+    });
+    apply(SessionEventType.ModelComplete, {
+      querySource: "main_turn",
+      content: "done",
+      stopReason: "stop",
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      fileChanges: { files: 2, additions: 2, deletions: 2, version: 2, items: [] },
+    });
+    expect(projection.getSnapshot().latestFileChanges?.fileChanges).toMatchObject({
+      files: 2,
+      version: 2,
+    });
+  });
+
+  it("publishes checkpoint changes immediately, retains through empty turns and ignores older updates", () => {
+    const log = new EventLog();
+    const projection = new ProductProjection("session-1", "epoch-1");
+    const apply = (type: SessionEventTypeUnion, payload: unknown, turnId = "turn-1") =>
+      projection.applyEvent(log.push(type, payload, { turnId }));
+    apply(SessionEventType.TurnStarted, { turnNumber: 1, input: "edit", messageId: "user-1" });
+    const checkpoint = (version: number) => ({
+      checkpointId: `cp-${version}`,
+      messageId: "user-1",
+      targetMessageId: "user-1",
+      scope: "workspace",
+      snapshotRef: "artifact://test",
+      fileCount: 1,
+      fileChanges: { files: 1, additions: 2, deletions: 0, version },
+    });
+    apply(SessionEventType.CheckpointCreated, checkpoint(1));
+    expect(projection.getSnapshot().latestFileChanges).toMatchObject({
+      turnId: "user-1",
+      state: "running",
+      fileChanges: { files: 1, version: 1 },
+    });
+    apply(SessionEventType.TurnComplete, { resultType: "success" });
+    apply(
+      SessionEventType.TurnStarted,
+      { turnNumber: 2, input: "explain", messageId: "user-2" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges?.turnId).toBe("user-1");
+    // 子 session 的记录不能污染父会话。
+    const childEvent = {
+      ...log.push(SessionEventType.CheckpointCreated, checkpoint(9), { turnId: "turn-child" }),
+      sessionId: "child-1" as SessionId,
+    };
+    projection.applyEvent(childEvent);
+    expect(projection.getSnapshot().latestFileChanges?.turnId).toBe("user-1");
+    apply(
+      SessionEventType.CheckpointCreated,
+      { ...checkpoint(1), messageId: "user-2", targetMessageId: "user-2" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges?.turnId).toBe("user-2");
+    apply(SessionEventType.CheckpointCreated, checkpoint(2));
+    expect(projection.getSnapshot().latestFileChanges?.turnId).toBe("user-2");
+    apply(
+      SessionEventType.CheckpointCreated,
+      { ...checkpoint(2), messageId: "user-2", targetMessageId: "user-2" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges?.fileChanges?.version).toBe(2);
+    // 已删除/未知消息的迟到记录不能借 runtime turnId 归到当前轮。
+    apply(
+      SessionEventType.CheckpointCreated,
+      { ...checkpoint(99), messageId: "removed", targetMessageId: "removed" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges?.fileChanges?.version).toBe(2);
+    // wire 窗口可以完全不含原轮，轻量引用仍可恢复。
+    const cropped = {
+      ...projection.getSnapshot(),
+      rows: { ...projection.getSnapshot().rows, window: [] },
+    };
+    expect(conversationSnapshotSchema.parse(cropped).latestFileChanges?.turnId).toBe("user-2");
+    expect(
+      conversationSnapshotSchema.parse(projection.getSnapshot()).latestFileChanges?.turnId,
+    ).toBe("user-2");
+    apply(
+      SessionEventType.RewindTriggered,
+      { targetMessageId: "user-2", scope: "workspace", reason: "file_summary_rewind" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges).toMatchObject({
+      turnId: "user-2",
+      fileChanges: { state: "reverted" },
+    });
+    apply(
+      SessionEventType.RewindTriggered,
+      { targetMessageId: "user-2", scope: "conversation", createdMessageId: "rewind-notice" },
+      "turn-2",
+    );
+    expect(projection.getSnapshot().latestFileChanges?.turnId).toBe("user-1");
   });
 });

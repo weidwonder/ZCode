@@ -23,7 +23,12 @@ export interface LocalTaskApiWorkspaceOpenerDeps {
 }
 
 export type EnsureWorkspaceReadyResult =
-  | { kind: "ready"; host: { postMessage: (message: unknown) => void } }
+  | {
+      kind: "ready";
+      host: { postMessage: (message: unknown) => void };
+      /** 本次由 openWorkspace 打开（打开前 Host 未注册）；已注册直接命中时缺省。 */
+      autoOpened?: true;
+    }
   | { kind: "reject"; status: number; body: unknown };
 
 /** 打开→Host 注册的默认总时限。 */
@@ -33,7 +38,7 @@ const DEFAULT_POLL_MS = 250;
 /** 等待期间重发 openWorkspace 的间隔。上游 pendingOpenWorkspaceRequest 是单槽
  * （desktopOAuthDeepLink.ts），无窗口/renderer 未 ready 时跨 workspace 并发打开后到覆盖先到；
  * 重发幂等：renderer 侧 handleSelectProject 对已开目录只激活 tab 跳过重复打开
- * （useRootWorkspaceActions.ts:540-547），不会加重复标签。 */
+ * （ui/src/root/useRootWorkspaceActions.ts#handleSelectProject），不会加重复标签。 */
 const DEFAULT_REOPEN_EVERY_MS = 2_000;
 
 function sleep(ms: number): Promise<void> {
@@ -84,7 +89,7 @@ export function createLocalTaskApiWorkspaceOpener(deps: LocalTaskApiWorkspaceOpe
       await sleep(pollMs);
       const host = deps.resolveHost(workspacePath);
       if (host) {
-        return { kind: "ready", host };
+        return { kind: "ready", host, autoOpened: true };
       }
       if (now() - lastOpenAt >= reopenEveryMs) {
         lastOpenAt = now();

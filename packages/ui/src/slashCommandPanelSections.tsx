@@ -1,7 +1,7 @@
 import { useMemo } from "react";
+import { isAppSlashCommandSuggestion } from "@/slashCommandHelpers.js";
 import type { IntlInstance } from "@/i18n/IntlProvider.js";
 import type { PromptInputSuggestionItem } from "@/lib/promptInputTriggers.js";
-import { isAppSlashCommandSuggestion } from "@/slashCommandHelpers.js";
 import {
   type MentionPanelOption,
   type MentionPanelSection,
@@ -25,6 +25,8 @@ export function useSlashCommandMentionPanelSections(
         title: intl.formatMessage({ id: "chat.slash.commands.title" }),
         options: filteredCommandSuggestions.map<MentionPanelOption>((suggestion) => ({
           id: suggestion.id,
+          // 修复原因：7c20a02c71（无关的浏览器资源修复）误删了 App 操作的本地化名称，计划模式
+          // 退回显示 `/plan`，违反 docs/plan-slash-command.md；App 操作按其 label 展示。
           label: isAppSlashCommandSuggestion(suggestion)
             ? suggestion.label
             : `/${suggestion.value}`,

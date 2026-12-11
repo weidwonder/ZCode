@@ -92,6 +92,12 @@ Active。Active 是可丢弃的缓存/LKG，不是启动前提：Active 缺失�
 再用 Bundled 重建 Active。只有 Bundled 本身也无法通过 Release Schema 与现有 Provider/Rule Parser 时才允许
 启动失败。客户端不增加发布者业务完整性规则；未来如需发布门禁，另立基于最终发布流程的新任务。
 
+Bundled 在进程生命周期内不可变（升级以退出旧进程为前提）。进程运行中 Bundled 文件被删除（ENOENT）时，
+继续使用本进程最近一次成功解析的同一 Bundled 路径内容作为基线，并照常用选中的候选重建 Active；不需要重启
+进程，也不向 Bundled 路径回写（Desktop 的 Bundled 位于只读安装资源内）。Bundled 存在但无效时仍按上文失败。
+本进程从未成功读取 Bundled 且两份文件都不可用时，错误必须携带具体原因（含缺失文件路径），不能产生空的
+AggregateError：锁内读取保留 Bundled 与 Active 两份原因；绕过 Active 边界的回退读取至少保留 Bundled 的原因。
+
 不同 Endpoint 的 Active/LKG 和 revision 互不比较、互不回退。切换到没有 Active 的 Endpoint 时先使用
 Bundled 完成 ready，再后台刷新该 Endpoint；切回旧 Endpoint 可以复用它自己的 LKG。旧的未分区缓存尚未
 形成正式发布兼容，不提供 dual-read。
@@ -275,13 +281,21 @@ Effective Provider、Registry Config 与 Settings DTO 中，`group` 必须完整
 
 ```ts
 interface ProviderApiConfig {
-  type?: "anthropic-messages" | "openai-chat-completions" | "openai-responses" | null;
+  type?:
+    | "anthropic-messages"
+    | "openai-chat-completions"
+    | "openai-responses"
+    | "google-interactions"
+    | "google-generative-ai"
+    | null;
   baseURL?: string | null;
   headers?: Readonly<Record<string, string>> | null;
 }
 ```
 
-`api.type` 描述公开协议；`baseURL` 是当前 Environment 中该 Provider 的静态请求入口；`headers` 是静态
+`api.type` 描述公开协议；两个 Google 协议于 2026-12-01 新增，Adapter 与签名回放见
+[Google Gemini 协议接入](../../../../../apps/zcode-cli/docs/design/v2/model/google-gemini-protocols.md)。
+`baseURL` 是当前 Environment 中该 Provider 的静态请求入口；`headers` 是静态
 Header。Endpoint 不能由 Model ID 推断，也不能放入普通 Turn 的 Runtime Provider 快照。
 
 ### Access
@@ -474,7 +488,8 @@ GLM 模型与公开 GLM 模型的共同事实，但账号、Endpoint 或 API Sch
 | 5    | `providerMatch + modelMatch + apiMatch`，按需增加 `baseURLMatch` | 同一服务下 API Schema 或 Endpoint 仍造成的最终差异             |
 
 同一模型具有多种 API Schema 时，API 特化紧跟该模型的公共事实连续排列，使用稳定顺序：
-`anthropic-messages`、`openai-chat-completions`、`openai-responses`。不存在的组合不写空规则。限定到某个
+`anthropic-messages`、`openai-chat-completions`、`openai-responses`、`google-interactions`、
+`google-generative-ai`。不存在的组合不写空规则。限定到某个
 家族的 Provider/Service 规则仍放在该家族内；只有确实覆盖多个无关模型家族的规则才放到数组末尾的
 Cross-model 区域。
 

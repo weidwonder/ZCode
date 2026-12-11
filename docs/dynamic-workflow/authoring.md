@@ -73,6 +73,7 @@ declaration that lives anywhere else is an ordinary script declaration.
 |---|---|---|---|
 | actor | `Node<T>`, `AgentPersona`, `Agent`, `agent()` | yes | no |
 | args | `args` | yes | yes (always `{}`) |
+| run | `run` | yes | yes (a throwaway `dwfeval-…` id, no `resumedFrom`) |
 | log | `log()` | yes | yes |
 | report | `report()` | yes | no |
 | artifact | `ArtifactRef`, the option and spec types, `artifact.*` | yes | no |
@@ -114,7 +115,7 @@ names the variable, so those stay compile errors.
 declare interface Node<T> extends PromiseLike<T> {}
 declare class ModelRef { private constructor(); private readonly modelRef: never }
 declare function model(id: string): ModelRef;
-declare interface AgentPersona { system?: string; model?: ModelRef | string }
+declare interface AgentPersona { system?: string; model?: ModelRef | string; budget?: { webSearch?: number } }
 declare interface Agent { ask<T = string>(instructions: string): Node<T> }
 declare function agent(name?: string, persona?: string | AgentPersona): Agent;
 ```
@@ -132,19 +133,20 @@ iteration is a separate subagent, so a fixed name there is the duplicate case. T
 reports a literal name inside a fan-out body (diagnostic 9006) and two literal names that
 collide (9005); a computed duplicate fails at run time.
 
-The **persona** is the subagent's system prompt, given as a string or `{ system }`, and
-optionally the model it runs on, `{ model }` (see "Choosing a model per subagent" below). It
+The **persona** is the subagent's system prompt, given as a string or `{ system }`,
+optionally the model it runs on, `{ model }` (see "Choosing a model per subagent" below), and
+optionally its search budget, `{ budget }` (see "A subagent's search budget" below). It
 is frozen at creation. There is no per-subagent tool profile: every subagent has the regular
 working tools (reading, searching, editing, running commands). A subagent whose persona names
 no model runs on the run's subagent model when the launch chose one, and otherwise on the
 session's current model. What a
 subagent may do with its tools is said in the ask ("do not edit any file", "judge the text
 as given"). A subagent works in the permission mode
-of the session that launched the run, and its permission asks and `AskUserQuestion`
-questions reach the user in the main window (`docs/dynamic-workflow/launch.md`,
-"Permissions inside a run"). The driver subtracts only the tools that would overreach:
-`EnterPlanMode`, `ExitPlanMode`, `CreateWorkflow`, `ReadSessionContext` and
-`ResolveWorkflowQuestion`. Two control tools are added: `submit_result`, which returns a
+of the session that launched the run, and its permission asks reach the user in the main
+window (`docs/dynamic-workflow/launch.md`, "Permissions inside a run"). The driver subtracts
+only the tools that would overreach: `AskUserQuestion` (a subagent asks the main agent with
+`escalate`, never the user directly), `EnterPlanMode`, `ExitPlanMode`, `CreateWorkflow`,
+`ReadTopicResource` and `ResolveWorkflowQuestion`. Two control tools are added: `submit_result`, which returns a
 typed result, and `escalate`, which parks the subagent on a question for the main session.
 Both are described in the engine document.
 
@@ -219,6 +221,50 @@ The model is not part of a subagent's cache identity: an amend that changes only
 named subagent runs on keeps its finished work, and its next live ask runs on the new model,
 the same rule `AmendWorkflow`'s `subagent_model` follows.
 
+### A subagent's search budget
+
+Each ask a subagent runs may make at most **128** `WebSearch` calls. A persona can set its
+own number when an ask is expected to need more:
+
+```ts
+// An ask expected to search widely: more searches per ask.
+const scout = agent("调研员", { system: "…", budget: { webSearch: 512 } });
+```
+
+**The budget is counted per ask.** The turns that finish one ask, a nudge or a repair after a
+rejected `submit_result`, draw on the same count; the next ask on the same subagent starts
+from the full budget. A resumed run re-executes the interrupted ask, so that ask also starts
+from the full budget. A `WebSearch` call counts once, however many provider-side searches it
+runs. The call is counted when it starts, so in a batch of parallel calls exactly the first
+calls up to the budget run.
+
+**A call over the budget sends no request.** It returns an error result saying that the search
+budget for this task is used up, that `WebSearch` must not be called again in this task, and
+that the subagent should finish from what it has and say in its result that its search was cut
+short. That sentence in the result is how the main agent, and through it the user, learn that a
+budget was hit. Nothing else changes: the turn goes on, every other tool works, and the ask
+settles the usual way.
+
+**The value is known before the run starts.** It is an integer from 0 to 1024: a numeric
+literal, a `const` bound to one, or a union of such literals. The compiler checks the type of
+`budget.webSearch` at every `agent()` site (diagnostic 9013), so the number a subagent gets is
+in the script the user confirms. There is no unlimited value. A model that has degenerated
+inside a long turn can keep emitting searches for as long as nobody stops it, and a finite
+budget is what ends that; a script that needs more writes a larger number.
+
+**Whose choice the number is.** The default fits almost every ask, so the skill teaches only
+one move: the authoring agent sets a larger number when it anticipates an ask needing more
+searches, which should be rare. It does not tune budgets down; `0` is legal but not taught,
+because a line spent telling a subagent not to search is usually prompt the run does not need.
+When a subagent reports that its search was cut short, the remedy is an amend with a larger
+budget. The budget is not part of a subagent's cache identity, so that amend keeps the
+subagent's finished work, and the new budget applies from its next live ask.
+
+The budget bounds one tool's resource use; it is not a cap on how many tool calls a subagent
+makes, and no other tool is counted (`apps/zcode-cli/docs/design/v2/loop/model-anomaly-fallbacks.md`
+keeps that rule for every agent loop). Interactive sessions and `Agent` subagents have no
+`WebSearch` budget.
+
 ### Typed results
 
 `ask<T>` takes an interface the script declares. The harness synthesizes a JSON schema from
@@ -259,7 +305,11 @@ with a `files.glob` fallback. There is no write: writing to the world is a subag
 ```ts
 declare interface WorldRunResult { exitCode: number; stdout: string; stderr: string }
 declare const world: {
-  run(cmd: string, args?: string[], opts?: { timeoutMs?: number }): Promise<WorldRunResult>;
+  run(
+    cmd: string,
+    args?: string[],
+    opts?: { timeoutMs?: number; output?: "full" | "discard" | { tail: number } },
+  ): Promise<WorldRunResult>;
 };
 ```
 
@@ -277,26 +327,66 @@ The contract differs from `git.*` on purpose:
   failure, or timeout. The default timeout is 300 seconds; `timeoutMs` overrides it per
   call with no upper cap, because real test suites take longer. Cancelling the run remains
   the control of last resort.
-- **The command name is a compile-time string literal** (diagnostic 9003). That is the
-  whole authorization: every command a script can run is readable off its text before the
-  user approves it, and the confirmation graph shows each call as a `run <cmd>` step. The
-  driver runs whatever command the compiled script hands it; there is no second, runtime
-  list. There used to be one, built from the seed script at launch, and a fill whose body
-  ran a new command was refused by it, because a fill compiles the effective script but
-  the driver kept the seed's set. A list that must be kept in sync with the analyzer by
-  hand is a second source of truth for a fact the analyzer already settled.
+- **The command name is a compile-time string literal** (diagnostic 9003). Every command
+  a script can run is readable off its text before the user approves it, and the
+  confirmation graph shows each call as a `run <cmd>` step. The compiler collects the
+  commands (`collectWorldRunCommands().commands`, deduplicated and sorted). That list is
+  the one object the user approves and the one the engine enforces: it keeps the list for
+  the script it is running and checks every `run` request against it before the request
+  is journaled or reaches the driver. A command that is not in the list fails the run
+  with `UndeclaredWorldRun`. The engine blocks that request. Earlier commands can already
+  have changed the workspace. The driver keeps no list of its own.
+  The check sits in the engine because the cell is not a security boundary. A script is
+  arbitrary TypeScript and reaches the host bridge without the lowering (`__host` is on
+  `globalThis` for the whole run, and the bootstrap's own functions, such as
+  `__worldRead`, are context globals), so a snippet with no `world.run` call was once
+  approved as read-only and still ran a command. No scan of the script closes that.
+  The list is part of the compile product, and a fill swaps in the effective script's list
+  (`fillHole`), so a command that first appears in a filled body is not refused. Resume
+  recompiles the stored script and gets the same list.
+  Approval is by command. Arguments and options are not an approval object: `args` and
+  `opts` are data, a request with the same command and other arguments runs, and approving
+  an interpreter (`node`, `sh`, `python`) approves any code it can run. This is a decision,
+  confirmed by the product owner and the owner of the security report (MR !4003,
+  2026-12-01) and pinned by a test; it is not an open gap. Approval of an exact request
+  would need the confirmation window to show that request, which is a separate feature.
+  A fill of a run this session started adds its commands without a confirmation window;
+  the window shows the commands a body adds only for another session's run or one the
+  user stopped ([launch.md](launch.md), "Approval").
 - **Fixed argv, never a shell.** No pipes, no redirection, no variable expansion, no
   `cwd` or `env` option: the working directory is the workspace and the environment is
   inherited. Compose with several calls and plain code. Runtime values go into the args
   array, where a value derived from an ask's result draws a data edge in the graph. A
   helper that needs Node builtins is inlined as `world.run("node", ["-e", code])`; the code
   string lives inside the script and inside the journal key.
-- **Output is capped at 256KB per stream.** Over the cap the call rejects with
-  `WorldReadCapExceeded` and a message naming the next move (quiet the output, or write a
-  file and `files.read` a summary). Nothing is truncated.
+- **Output is declared at the call site with `opts.output`.** One mode applies to both
+  streams:
+
+  | `output` | `stdout` / `stderr` | Limit on what the process prints |
+  |---|---|---|
+  | `"full"` (default) | the whole stream | 16 MiB per stream; over it the call rejects |
+  | `"discard"` | always `""` | none; the process runs to exit |
+  | `{ tail: n }` | the last `n` bytes of each stream | none; `n` is an integer, 1 ≤ n ≤ 16 MiB |
+
+  In `"full"` mode a stream over 16 MiB rejects the call with `WorldReadCapExceeded` and a
+  message naming the next move (`output: { tail: n }` or `"discard"`, quiet the output, or
+  write a file and `files.read` a summary). Nothing is truncated silently. The 16 MiB is a
+  journal budget, not a model-context budget: the `dwf_node` row stores the result as it is,
+  and resume replays it, so the value the script saw and the value in the journal must be
+  the same bytes. That is why the bound is declared in the script and not applied by the
+  harness: a `discard` or `tail` result is the whole result of that call, and the journal
+  stores exactly that. A gate that only needs the exit code uses `"discard"`; a gate that
+  shows the failure to a subagent uses `{ tail: n }`. In `"discard"` mode the run panel
+  shows 0 bytes for both streams, and in `{ tail: n }` mode it shows the kept tail's size,
+  not the process's total, because it reads the sizes off the stored result.
+  `{ tail: n }` cuts at a byte offset, so its first character can be a broken UTF-8
+  sequence decoded as U+FFFD.
 
 Argument shape is checked by the driver and a wrong shape is a `DriverError`: `cmd` must be
-a string, `args` an array of strings, `timeoutMs` a positive integer. The journal records
+a string, `args` an array of strings, `timeoutMs` a positive integer, `output` one of
+`"full"`, `"discard"` or `{ tail: n }` with `n` in range. `opts` is part of the
+journaled input and its hash, so changing `output` makes a new node: it is not a replay
+and not an import-cache hit. The journal records
 the node with kind `world-run`, distinct from `world-read`, so an audit can tell effects
 from reads. In the graphs it is a step on the workspace lane like any world read (see
 `docs/analysis.md`, "Sites").
@@ -528,6 +618,26 @@ fills in defaults before the run starts. For an inline script and inside a snipp
 the next; the script narrows them. Declarations and validation are in
 `docs/dynamic-workflow/launch.md`.
 
+### The run's identity: `run`
+
+`run` is a frozen `{ id, resumedFrom? }`. `id` is the run id that the run list,
+`GetWorkflowRun` and the subagents' session ids carry. `resumedFrom` is present on a run
+made by `AmendWorkflow` and names the run it revises. `ResumeWorkflowRun` keeps both: the
+id does not change, and the host reads `resumedFrom` back from the journal, so a resumed
+script reads the same values as the life that started it. This lets a script stamp what
+outlives it (a ledger line, a file written for a later run, a report item) with the run
+that produced it, without the main agent passing the id in through `args`.
+
+`run` is a value, like `args`: lowering rewrites a read of it to `__host.run`, it has no
+site, and a script's own local named `run` shadows it. `world.run` is a property and is not
+affected.
+
+Keep `run.id` and `run.resumedFrom` out of ask instructions, personas and `files` / `world`
+arguments. Those are cache keys ("How the engine consumes the cache" in
+`apps/zcode-cli/packages/dynamic-workflow/docs/execution-engine.md`), and an amendment mints
+a new id: an ask that quotes the id misses the cache on every amendment and runs again. A
+resume is not affected, because its id does not change.
+
 ### What the facade does not have
 
 There is no `budget`: the harness enforces no token budget and no node cap, and a script
@@ -575,7 +685,9 @@ The analysis collects the `world.run` command set (`collectWorldRunCommands`, de
 and sorted) and `declaredArtifacts` (`[{id, kind}]`, deduplicated, sorted by id). Both are
 fixed at submit time because their values are literals; that is what lets the confirmation
 window show the commands before anything runs, and what lets the snippet tool ask only when
-a snippet runs a command. Neither set is carried into the run: the driver re-checks nothing.
+a snippet declares a command. The same command set travels with the compile product into
+the engine. The engine checks each `run` request against that set before dispatch
+("Running commands: `world.run`").
 
 ## The `/workflow` command and the skill
 
@@ -659,7 +771,10 @@ request only (below). This keeps the model's behaviour identical whether the gra
 or off: the only thing the gate changes is whether the door exists. Under the `onDemand` mode
 the prose door does not exist until the session has been activated: `CreateWorkflow` is not
 registered, so a prose request is handled the way it is under `disabled`, with `Agent` or by
-the model itself, and `/workflow` is the one door until then. After activation both doors
+the model itself, and `/workflow` is the one door until then. If the model loads the
+`dynamic-workflows` skill in that state, the `Skill` result starts with a notice that the
+workflow tools are not enabled yet and that the user should send a message starting with
+`/workflow`; the notice does not open the door. After activation both doors
 are open for the rest of the session (launch.md "On demand: activation").
 
 The command appears in the `/` menu in the desktop app and the TUI. In the desktop `/`
@@ -872,8 +987,10 @@ ZCode, an interactive coding agent") is skipped, and the identity section is rep
 
 The desktop context, the dynamic-behaviour section and the session guidance are skipped
 (they address a conversation with a user; the one rule worth keeping, "report outcomes
-faithfully", moved into the contract). Memory, skills, user instructions and project
-instructions follow as they do for any session. The child runtime strips any system prompt
+faithfully", moved into the contract). The `# Finishing work` and
+`# Memory, notes and feedback` sections are skipped too (see
+`apps/zcode-cli/docs/design/v2/loop/system-prompt-contract.md`). Memory, skills, user
+instructions and project instructions follow as they do for any session. The child runtime strips any system prompt
 inherited from the parent session so a parent with a custom prompt cannot leak it in.
 
 The amend-resume cache matches subagents on the script-level persona, not on the composed
@@ -981,6 +1098,9 @@ The asymmetry is the design. A content publish can fail for reasons the script c
 `try { await artifact.file("book", "out/book.pdf") } catch { …ask a subagent to write
 it… }` is the intended idiom. A preset is declared once at the top and fed by
 `report(item, "<id>")`.
+
+The `title` and `description` of a content publish belong to that version, so two versions of
+one id can differ in both.
 
 Every member is a site (`artifact#N`), registered in `dynamic-workflow/src/facade/registry.ts`
 in a table separate from the world-read registry, because the two families lower to
@@ -1270,10 +1390,17 @@ passes pastes into a workflow verbatim.
 | Input | Meaning |
 |---|---|
 | `code` | the snippet, written against the snippet facade |
-| `path` | or: a file holding the snippet, read whole (relative to the working directory or absolute); exactly one of `code` and `path` |
+| `path` | or: a file holding the snippet, read whole (relative to the working directory or absolute); exactly one of `code` and `path`, with separate refusals for both and for neither (`docs/dynamic-workflow/launch.md`, "The `CreateWorkflow` tool", "Input and output") |
 | `timeoutMs` | wall clock for the whole snippet; default 60 000, accepted between 1 000 and 600 000 |
 
-The snippet facade is the args, log, world and world-run segments. `agent()`, `report()`,
+After resolution the input also carries `script`, always equal to the resolved `code`. The
+model's schema does not list it, and a value the model supplies is overwritten. It is there
+so that hooks and permission rules read the snippet under the same field name as the
+script of `CreateWorkflow`, `AmendWorkflow` and `FillWorkflowHole`; a PreToolUse hook that
+reads only `tool_input.script` would otherwise see nothing on a snippet and let it through.
+`code` stays for the tool row and for hooks that already read it.
+
+The snippet facade is the args, run, log, world and world-run segments. `agent()`, `report()`,
 `artifact.*` and `phase()` are absent, so a snippet that uses one fails to compile with an
 ordinary "cannot find name" diagnostic; asks cannot be rehearsed, only the pieces can. The
 tool's description says what it is for and points at the skill; the facade subset and the
@@ -1299,13 +1426,17 @@ Permission is ordinary, like `Bash`: modes, rules and "always allow" apply. The 
 approval hook compiles the snippet and asks for confirmation only when it contains
 `world.run` commands; a read-only snippet, and a snippet that does not compile, proceed
 silently. The user reads the commands off the snippet's code, which the literal rule makes
-possible. The tool is marked not read-only with workspace side-effect scope.
+possible. Proceeding silently is safe only because the engine enforces the compile
+product's table ("Running commands: `world.run`"): a snippet that reaches the host bridge
+out-of-band cannot run a command the analyzer did not record. The approval hook does not
+try to detect such code, because no scan of arbitrary TypeScript can be complete. The tool
+is marked not read-only with workspace side-effect scope.
 
 The tool card in the chat: while running, "Running workflow snippet · N s" with the code
 expandable; when done, "Workflow snippet · N ms" with the return value expandable; on
 failure, the generic failure summary with the error expanded, or the compiler feedback card
 (`docs/dynamic-workflow/presentation.md`, "Compiler feedback") when the snippet did not
-compile. Empty logs, empty return values and status words are never repeated.
+compile. Empty logs, empty return values and status words are never repeated. The card never repeats the diagnostics as text, whichever source the snippet came from.
 
 ## Usage, not budget
 

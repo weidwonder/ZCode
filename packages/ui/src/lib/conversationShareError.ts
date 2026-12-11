@@ -11,6 +11,7 @@ export interface ConversationShareErrorDetails {
   requestId?: string;
   clientRequestId?: string;
   rejection?: ConversationShareRejection;
+  retryAfterMs?: number;
   issues?: readonly ConversationShareFailureIssue[];
   issueCount?: number;
   omittedIssueCount?: number;
@@ -28,6 +29,7 @@ const PUBLISH_ERROR_MESSAGE_BY_KIND: Readonly<Record<string, string>> = {
   safety_check_unavailable: "conversationShare.error.safetyCheckUnavailable",
   not_found: "conversationShare.error.preparationNotFound",
   expired: "conversationShare.error.preparationExpired",
+  revoked: "conversationShare.error.shareRevoked",
   unsupported_schema_version: "conversationShare.import.unsupportedVersion",
   safety_check_timeout: "conversationShare.error.safetyCheckTimeout",
   invalid_selection: "conversationShare.error.invalidSelection",
@@ -229,10 +231,16 @@ export function getConversationShareErrorDetails(error: unknown): ConversationSh
       ? omittedIssueCountValue
       : Math.max(0, issueCount - issues.length);
   const rejection = conversationShareRejectionSchema.safeParse(readField("rejection"));
+  const retryAfterMsValue = readField("retryAfterMs");
+  const retryAfterMs =
+    typeof retryAfterMsValue === "number" && Number.isSafeInteger(retryAfterMsValue)
+      ? retryAfterMsValue
+      : undefined;
   return {
     name,
     kind,
     ...(rejection.success ? { rejection: rejection.data } : {}),
+    ...(retryAfterMs !== undefined && retryAfterMs > 0 ? { retryAfterMs } : {}),
     ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(Object.keys(diagnostics).length === 0 ? {} : { diagnostics }),
     ...(status === undefined ? {} : { status }),
@@ -279,6 +287,8 @@ const ISSUE_MESSAGE_IDS: Readonly<Record<ConversationShareFailureIssue["code"], 
   artifact_outside_workspace: "conversationShare.issue.artifactOutsideWorkspace",
   artifact_changed: "conversationShare.issue.artifactChanged",
   content_unavailable: "conversationShare.issue.contentUnavailable",
+  tool_presentation_unavailable: "conversationShare.warning.toolPresentationUnavailable",
+  tool_presentation_limit: "conversationShare.warning.toolPresentationLimit",
   artifact_read_failed: "conversationShare.issue.artifactReadFailed",
   input_attachment: "conversationShare.issue.inputAttachment",
   input_attachment_unavailable: "conversationShare.issue.inputAttachmentUnavailable",
@@ -303,13 +313,47 @@ const ISSUE_MESSAGE_IDS: Readonly<Record<ConversationShareFailureIssue["code"], 
   artifact_manifest: "conversationShare.issue.artifactManifest",
   no_shareable_content: "conversationShare.issue.noShareableContent",
   upload_incomplete: "conversationShare.issue.uploadIncomplete",
+  unsupported_content: "conversationShare.issue.unsupportedContent",
+  artifact_type_rejected: "conversationShare.issue.artifactTypeRejected",
+  artifact_format_mismatch: "conversationShare.issue.artifactFormatMismatch",
+  artifact_dimensions_exceeded: "conversationShare.issue.artifactDimensionsExceeded",
+  artifact_corrupted: "conversationShare.issue.artifactCorrupted",
+  artifact_encoding_invalid: "conversationShare.issue.artifactEncodingInvalid",
+  artifact_upload_rejected: "conversationShare.issue.artifactUploadRejected",
+  artifact_upload_missing: "conversationShare.issue.artifactUploadMissing",
+  content_blocks_limit: "conversationShare.issue.contentBlocksLimit",
+  preparation_stale: "conversationShare.issue.preparationStale",
+  conversation_safety_rejected: "conversationShare.issue.conversationSafetyRejected",
+  artifact_safety_rejected: "conversationShare.issue.artifactSafetyRejected",
   unknown: "conversationShare.issue.unknown",
+};
+
+/** 服务端没能定位到具体文件时（如 confirm 发现缺上传），文案不能出现“— 未上传完成”。 */
+const ISSUE_MESSAGE_IDS_WITHOUT_ARTIFACT: Readonly<
+  Partial<Record<ConversationShareFailureIssue["code"], string>>
+> = {
+  artifact_upload_missing: "conversationShare.issue.artifactUploadMissingAny",
 };
 
 export function resolveConversationShareIssueMessageId(
   issue: ConversationShareFailureIssue,
 ): string {
+  if (issue.artifactDisplayName === undefined) {
+    const withoutArtifact = ISSUE_MESSAGE_IDS_WITHOUT_ARTIFACT[issue.code];
+    if (withoutArtifact) return withoutArtifact;
+  }
   return ISSUE_MESSAGE_IDS[issue.code] ?? ISSUE_MESSAGE_IDS.unknown;
+}
+
+/**
+ * 服务端已对这份内容给出确定的拒绝（结构、文件内容、超限、安全审核）时，原样重试一定得到同样结果。
+ * 此前错误态始终显示可点的“重试生成链接”，用户只会反复撞同一个错误；这类错误必须先取消问题轮次、
+ * 调整选择或关闭错误提示后才能再次生成。网络、5xx、3210 等可以直接重试的错误不受影响。
+ */
+const SERVER_CODES_REQUIRING_CHANGE = new Set([3205, 3207, 3208, 3209, 3216]);
+
+export function conversationShareErrorRequiresChange(code: number | undefined): boolean {
+  return code !== undefined && SERVER_CODES_REQUIRING_CHANGE.has(code);
 }
 
 /**
@@ -328,6 +372,8 @@ const WARNING_MESSAGE_IDS: Readonly<
 };
 
 const ARTIFACT_TYPE_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  // 预检 issue 没带任何类型信息时的兜底；原来直接返回中文「文件」，英文界面也显示中文。
+  file: { zh: "文件", en: "file" },
   pdf: { zh: "PDF", en: "PDF" },
   pptx: { zh: "PPT", en: "PowerPoint" },
   docx: { zh: "Word 文档", en: "Word document" },
@@ -340,16 +386,23 @@ const ARTIFACT_TYPE_LABELS: Readonly<Record<string, { zh: string; en: string }>>
   audio: { zh: "音频", en: "audio" },
 };
 
+// 这里只有中英两套文案：中文界面用中文，其它界面语言（含 ja-JP/ru-RU/ko-KR）用英文。
+function isChineseShareLocale(locale: string): boolean {
+  return locale === "zh-CN";
+}
+
 function artifactLabel(value: string, locale: string): string {
   const key = value.replace(/^\./u, "").toLowerCase();
-  return ARTIFACT_TYPE_LABELS[key]?.[locale === "en-US" ? "en" : "zh"] ?? value.toUpperCase();
+  return (
+    ARTIFACT_TYPE_LABELS[key]?.[isChineseShareLocale(locale) ? "zh" : "en"] ?? value.toUpperCase()
+  );
 }
 
 export function formatConversationShareArtifactType(
   issue: ConversationShareFailureIssue,
   locale: string,
 ): string {
-  const value = issue.artifactType || issue.extension || issue.mimeType || "文件";
+  const value = issue.artifactType || issue.extension || issue.mimeType || "file";
   return artifactLabel(value, locale);
 }
 
@@ -361,18 +414,46 @@ export function formatConversationShareAllowedArtifacts(
     const labels = issue.allowedArtifacts.map((artifact) =>
       artifactLabel(artifact.displayName || artifact.type, locale),
     );
-    return [...new Set(labels)].join(locale === "en-US" ? ", " : "、");
+    return [...new Set(labels)].join(isChineseShareLocale(locale) ? "、" : ", ");
   }
   if (issue.allowedFormats && issue.allowedFormats.length > 0) {
-    return issue.allowedFormats.join(locale === "en-US" ? ", " : "、");
+    return issue.allowedFormats.join(isChineseShareLocale(locale) ? "、" : ", ");
   }
-  return locale === "en-US" ? "temporarily unavailable" : "暂时无法获取";
+  return isChineseShareLocale(locale) ? "暂时无法获取" : "temporarily unavailable";
 }
 
 export function resolveConversationShareWarningMessageId(
   issue: ConversationShareFailureIssue,
 ): string {
   return WARNING_MESSAGE_IDS[issue.code] ?? resolveConversationShareIssueMessageId(issue);
+}
+
+function formatConversationShareIssueValue(value: number | undefined, code: string): string {
+  if (value === undefined) return "—";
+  if (code.includes("size") || code === "payload_size_limit") {
+    if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+    if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+    return `${value} B`;
+  }
+  return String(value);
+}
+
+/** issue 文案的插值参数；各处列表共用，避免每个浮窗各自格式化一份。 */
+export function formatConversationShareIssueValues(
+  issue: ConversationShareFailureIssue,
+  locale: string,
+): Record<string, string | number> {
+  return {
+    turnOrdinal: issue.turnOrdinal ?? "—",
+    artifactDisplayName: issue.artifactDisplayName ?? "—",
+    artifactType: formatConversationShareArtifactType(issue, locale),
+    extension: issue.extension ?? "—",
+    mimeType: issue.mimeType ?? "—",
+    allowedFormats: formatConversationShareAllowedArtifacts(issue, locale),
+    actual: formatConversationShareIssueValue(issue.actual, issue.code),
+    limit: formatConversationShareIssueValue(issue.limit, issue.code),
+    phase: issue.phase ?? "—",
+  };
 }
 
 /** Host 侧已脱敏，这里仍复用同一套校验兜底，避免 progress 载荷被改动后泄漏路径。 */
@@ -409,9 +490,12 @@ export function resolveConversationShareFallbackIssueCode(
 }
 
 export function resolveConversationSharePublishErrorMessageId(error: unknown): string {
-  const { kind, reasonCode, status } = getConversationShareErrorDetails(error);
+  const { kind, reasonCode, status, retryAfterMs } = getConversationShareErrorDetails(error);
   if (kind === "invalid_contract" && status !== undefined && status >= 400)
     return "conversationShare.error.invalidContractHttp";
+  if (kind === "rate_limited" && retryAfterMs !== undefined) {
+    return "conversationShare.error.rateLimitedWait";
+  }
   if (reasonCode && PUBLISH_ERROR_MESSAGE_BY_REASON[reasonCode]) {
     return PUBLISH_ERROR_MESSAGE_BY_REASON[reasonCode];
   }

@@ -24,7 +24,13 @@ export interface MessagePortServiceConnection {
  */
 export function createMessagePortServiceConnection(
   port: MessagePort,
-  options: { sourceServerManagementService?: boolean } = {},
+  options: {
+    sourceServerManagementService?: boolean;
+    deviceSyncStateService?: boolean;
+    extensionsService?: boolean;
+    managedWorktreeService?: boolean;
+    managedWorktreeInventoryService?: boolean;
+  } = {},
 ): MessagePortServiceConnection {
   logMessagePortDebug("[messageport] creating protocol and client...");
   const protocol = new MessagePortProtocol(port);
@@ -57,7 +63,13 @@ export function createMessagePortServiceConnection(
  */
 export function connectViaMessagePort(
   port: MessagePort,
-  options: { sourceServerManagementService?: boolean } = {},
+  options: {
+    sourceServerManagementService?: boolean;
+    deviceSyncStateService?: boolean;
+    extensionsService?: boolean;
+    managedWorktreeService?: boolean;
+    managedWorktreeInventoryService?: boolean;
+  } = {},
 ): IServiceAccessor {
   return createMessagePortServiceConnection(port, options).services;
 }

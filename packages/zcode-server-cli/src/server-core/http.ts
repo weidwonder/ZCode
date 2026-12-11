@@ -1,6 +1,7 @@
 import { scopeConversationShareServiceForAttachment } from "@zcode/services/node";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { hostname, userInfo } from "node:os";
+import { hostname } from "node:os";
+import { resolveServerOsUser } from "@zcode/shared/node";
 import { serve } from "@hono/node-server";
 import { createNodeWebSocket } from "@hono/node-ws";
 import { Hono } from "hono";
@@ -20,6 +21,8 @@ import {
 } from "@zcode/rpc";
 import {
   createZCodeAgentConnectionScope,
+  IManagedWorktreeInventoryService,
+  IManagedWorktreeService,
   IProviderProvisioningTargetService,
   IZCodeAgentService,
   IConversationShareService,
@@ -185,6 +188,26 @@ function exposeWebSocket(
       },
     });
   }
+  // 受管 worktree 的创建与设备级管理只给受信 Desktop Host（docs/git/worktree.md §6.1）：/ws 上的
+  // Web / 手机 replayable 客户端没有对应界面，知道频道名也只能拿到抛错 stub，不能创建或删除 worktree。
+  if (clientMode !== "desktop-continuous") {
+    const rejectWorktree = async () => {
+      throw new Error("worktree.desktop-only");
+    };
+    // ProxyChannel 按 RPC 约定把 on + 大写字母开头的属性当作事件订阅：事件给空事件，方法一律拒绝。
+    const noEvent = () => ({ dispose() {} });
+    const stub = new Proxy(
+      {},
+      {
+        get: (_target, key) =>
+          typeof key !== "string" ? undefined : /^on[A-Z]/.test(key) ? noEvent : rejectWorktree,
+      },
+    );
+    if (services.getOptional(IManagedWorktreeService))
+      overrides.set(IManagedWorktreeService.channelName, stub);
+    if (services.getOptional(IManagedWorktreeInventoryService))
+      overrides.set(IManagedWorktreeInventoryService.channelName, stub);
+  }
   services.exposeOnChannelServer(server, overrides);
   socket.onClose(() => {
     peer?.dispose();
@@ -225,12 +248,14 @@ export async function createCoreHttpServer(
     workspaces: [],
     compatibility: ZCODE_COMPATIBILITY_MANIFEST,
     migration: { failedPathCount: options.migrationFailedPathCount ?? 0 },
-    identity: { osUser: userInfo().username, hostname: hostname() },
+    identity: { osUser: resolveServerOsUser(), hostname: hostname() },
     capabilities: {
       desktopContinuous: true,
       websocketRpc: true,
       virtualProjects: true,
       processResourceTelemetry: true,
+      remoteConversationTelemetry: true,
+      managedWorktrees: true,
     },
   });
   // 裸 Set 无法落实 expiresAt，未消费的 capability 会一直有效并持续累积。

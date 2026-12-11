@@ -42,7 +42,13 @@ describe("shouldIncludeStreamResponseBody", () => {
 });
 
 describe("isOpenCodeGoBaseUrl", () => {
-  it.each(["https://opencode.ai/zen/go/v1", "https://api.opencode.ai/zen/go/v1/"])(
+  it.each([
+    "https://opencode.ai/zen/go/v1",
+    "https://api.opencode.ai/zen/go/v1/",
+    // 2026-12-01：Go 统一入口 /inference/go/，Gemini 路径不带会话头会返回 MissingSessionID。
+    "https://opencode.ai/inference/go/google/v1beta",
+    "https://opencode.ai/inference/go",
+  ])(
     "matches OpenCode Go host and path boundaries: %s",
     (baseURL) => {
       expect(isOpenCodeGoBaseUrl(baseURL)).toBe(true);
@@ -53,6 +59,9 @@ describe("isOpenCodeGoBaseUrl", () => {
     "https://opencode.ai/zen/v1",
     "https://opencode.ai/zen/go/v2",
     "https://opencode.ai.example/zen/go/v1",
+    // Zen 的 /inference/<provider>/ 不是 Go，不能因为前缀相似误发。
+    "https://opencode.ai/inference/google/v1beta",
+    "https://opencode.ai/inference/gopher/v1",
     "not a url",
     undefined,
   ])("rejects unrelated OpenCode endpoints: %s", (baseURL) => {
@@ -576,6 +585,83 @@ describe("createStreamTextOptions", () => {
       expect(options.headers).toMatchObject({
         "x-opencode-session": "conversation_stable",
       });
+    },
+  );
+});
+
+describe("x-zcode-session-features attribution header", () => {
+  const SESSION_FEATURES_HEADER = "x-zcode-session-features";
+
+  function optionsWith(
+    createOptions: typeof createGenerateTextOptions | typeof createStreamTextOptions,
+    input: { features?: readonly string[]; headers?: Record<string, string> },
+  ) {
+    return createOptions({
+      includeModelIO: false,
+      request: { messages: [{ role: "user", content: "hi" }] },
+      resolved: resolved({
+        ...(input.headers ? { headers: input.headers } : {}),
+        model: {} as ResolvedAiSdkModel["model"],
+        providerId: "test",
+        modelId: "model-a",
+        providerKind: "openai-compatible",
+        baseURL: "https://api.example.test/v1",
+      }),
+      statusContext: {
+        model: { providerId: "test", modelId: "model-a" },
+        modelRequestSessionType: "main",
+        ...(input.features ? { modelRequestSessionFeatures: input.features } : {}),
+        providerKind: "openai-compatible",
+        requestId: "req_features",
+        sessionId: "sess_features",
+        traceId: "trace_features",
+      } as never,
+    });
+  }
+
+  it.each([createGenerateTextOptions, createStreamTextOptions])(
+    "%s 按字典序去重写出标签",
+    (createOptions) => {
+      const options = optionsWith(createOptions, {
+        features: ["workflow_cmd", "workflow_auto", "workflow_cmd"],
+      });
+      expect(options.headers?.[SESSION_FEATURES_HEADER]).toBe("workflow_auto,workflow_cmd");
+    },
+  );
+
+  it.each([undefined, []])("没有标签时不发送（features=%j）", (features) => {
+    const options = optionsWith(createGenerateTextOptions, features ? { features } : {});
+    expect(options.headers).not.toHaveProperty(SESSION_FEATURES_HEADER);
+  });
+
+  it.each([
+    ["大写", ["Workflow_cmd"]],
+    ["短横线", ["workflow-cmd"]],
+    ["注入换行", ["workflow_cmd\r\nx-injected: yes"]],
+    ["空串", [""]],
+    ["单个标签超长", ["a".repeat(65)]],
+    ["总长超过 256", Array.from({ length: 5 }, (_, index) => `${String(index)}${"a".repeat(63)}`)],
+  ])("值不合法时整头省略：%s", (_label, features) => {
+    const options = optionsWith(createGenerateTextOptions, {
+      features: ["workflow_cmd", ...features],
+    });
+    expect(options.headers).not.toHaveProperty(SESSION_FEATURES_HEADER);
+  });
+
+  it.each([createGenerateTextOptions, createStreamTextOptions])(
+    "%s 剔除 provider 静态同名 header（不区分大小写）",
+    (createOptions) => {
+      const headers = { "X-ZCode-Session-Features": "spoofed", "x-static-marker": "kept" };
+      const withFeatures = optionsWith(createOptions, { features: ["workflow_cmd"], headers });
+      expect(withFeatures.headers).toMatchObject({
+        [SESSION_FEATURES_HEADER]: "workflow_cmd",
+        "x-static-marker": "kept",
+      });
+      expect(withFeatures.headers).not.toHaveProperty("X-ZCode-Session-Features");
+
+      const withoutFeatures = optionsWith(createOptions, { headers });
+      expect(withoutFeatures.headers).not.toHaveProperty("X-ZCode-Session-Features");
+      expect(withoutFeatures.headers).not.toHaveProperty(SESSION_FEATURES_HEADER);
     },
   );
 });

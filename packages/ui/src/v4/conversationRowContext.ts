@@ -1,3 +1,4 @@
+import { createContext } from "react";
 // v4 行渲染上下文（ai-elements / ToolCallBlocks 回接所需的宿主注入面）。
 // 注入模式对齐 PermissionDialog（store 耦合剥离）：展示组件不自取 store，
 // theme / codePreviewSettings 在宿主（SessionPane）处取，向下走稳定 props。
@@ -18,6 +19,7 @@ import type {
   OpenPlanDetailSideTabRequest,
   OpenWorkflowActorSessionSideTabRequest,
   OpenWorkflowArtifactSideTabRequest,
+  OpenAttachmentPreviewSideTabRequest,
   OpenWorkflowRunSideTabRequest,
   OpenWorkflowWorkspaceSideTabRequest,
   OpenSubagentSideTabRequest,
@@ -65,12 +67,6 @@ export interface ConversationRowRenderContext {
   messageStreamFirstReasoningRowId?: number;
   /** 常规设置：是否在对话消息流中渲染 Todo 工具卡片。 */
   messageStreamShowTodos?: boolean;
-  /** 常规设置：是否聚合连续的 Explore-compatible 工具。 */
-  toolGroupingExploreEnabled?: boolean;
-  /** 常规设置：是否聚合连续的非只读 Shell 工具。 */
-  toolGroupingTerminalEnabled?: boolean;
-  /** 常规设置：是否聚合连续的文件写入工具。 */
-  toolGroupingChangesEnabled?: boolean;
   /**
    * Tier 1 fork 跳转：把当前 pane 切到目标会话（forkNotice → 父会话，复用 onSessionCreated
    * 原地切换）。rowId 预留 Tier 2 精确滚动——当前 forkNotice.parentRowId 恒为 0 占位、暂忽略。
@@ -102,6 +98,11 @@ export interface ConversationRowRenderContext {
    * 由宿主补齐。**不带版本号**——chip 的语义是「让我看这个产物」，落点恒为最新版。
    */
   onOpenWorkflowArtifact?: (request: OpenWorkflowArtifactSideTabRequest) => void;
+  /**
+   * 附件预览 tab 入口（docs/ui/chat-file-attachments.md「附件预览落点」）。只在有右侧面板的
+   * 布局存在；缺席时（手机远控移动壳、侧栏里的会话）文本、PDF、视频附件继续走弹窗。
+   */
+  onOpenAttachmentPreview?: (request: OpenAttachmentPreviewSideTabRequest) => void;
   /**
    * 取消一项后台工作（`cancelBackgroundWork{workId}`），由宿主绑定 dispatchCommand + sessionId。
    *
@@ -199,6 +200,11 @@ export interface ConversationRowRenderContext {
     target: ConversationRowTarget,
   ) => Promise<V4ConversationFileRewindPreviewResult>;
   applyFileRewind?: (target: ConversationRowTarget) => Promise<CommandAck>;
+  /**
+   * 文件撤销被 session 锁住（availability.rewindFiles 拒绝），且锁一解除就能撤销。锁住时 pane
+   * 不下发上面两个回调；只读 pane、运行时未就绪时为 false，禁用按钮不显示锁定提示。
+   */
+  fileRewindLocked?: boolean;
   /** 已发送 image/video 预览；由 pane 绑定的 workspace transport 注入。 */
   readAttachment?: (
     params: ConversationAttachmentReadParams,
@@ -216,6 +222,7 @@ export interface ConversationFileChangesRequestOptions {
   cachePolicy: "in-flight" | "terminal";
   /** rewind 会在同一 logEpoch 内切换 active/reverted，终态缓存必须按该语义状态隔离。 */
   fileChangesState?: ConversationFileChangesState;
+  fileChangesVersion?: number;
 }
 
 export type ConversationReasoningVisibility = Pick<
@@ -232,3 +239,12 @@ export function isConversationReasoningRowVisible(
     visibility.messageStreamFirstReasoningRowId === rowId
   );
 }
+
+// Context 独立于组件热更新边界，避免提供方和已挂载工具消费方持有不同实例，
+// 将整条工具摘要误渲染到统计组头的图标槽。
+export const SummaryIconOnlyContext = createContext(false);
+export const SummaryPreviewContext = createContext(false);
+export const SummaryGroupBoundaryContext = createContext<{
+  taskRunning: boolean;
+  tailRowId?: number;
+}>({ taskRunning: false });

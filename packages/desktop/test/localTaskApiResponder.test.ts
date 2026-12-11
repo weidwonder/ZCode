@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { IModelSelectionService, IZCodeTaskService, ServiceCollection } from "@zcode/services";
-import type { HostLocalTaskApiRequestMessage, HostLocalTaskApiResponseMessage } from "@zcode/shared";
+import type {
+  HostLocalTaskApiRequestMessage,
+  HostLocalTaskApiResponseMessage,
+} from "@zcode/shared";
 import { createLocalTaskApiResponder } from "../src/host/localTaskApiResponder.js";
 
 const WORKSPACE = "/ws";
@@ -22,6 +25,7 @@ interface Harness {
 function createHarness(
   overrides: Record<string, unknown> = {},
   modelSelectionService?: { getView: (input?: { selection: unknown }) => Promise<unknown> },
+  now?: () => number,
 ): Harness {
   const eventListeners: Array<(event: unknown) => void> = [];
   const terminalListeners: Array<(outcome: unknown) => void> = [];
@@ -36,6 +40,7 @@ function createHarness(
       mode: "code",
     })),
     sendPrompt: vi.fn(async () => undefined),
+    releaseWorkspacePreparation: vi.fn(async () => undefined),
     stopGeneration: vi.fn(async () => undefined),
     getTaskSnapshot: vi.fn(async () => null),
     // send/stop/events op 现在先过归属校验：默认放行（meta 存在），否则三个 op 全 404。
@@ -73,11 +78,15 @@ function createHarness(
     log,
     // 终态修剪走真实 timer；小值让修剪用例 20ms 内完成。
     terminalPruneDelayMs: 10,
+    ...(now ? { now } : {}),
   });
   return { responder, posted, eventListeners, terminalListeners, mock, log };
 }
 
-function request(requestId: string, op: HostLocalTaskApiRequestMessage["op"]): HostLocalTaskApiRequestMessage {
+function request(
+  requestId: string,
+  op: HostLocalTaskApiRequestMessage["op"],
+): HostLocalTaskApiRequestMessage {
   return { type: "local-task-api-request", requestId, op };
 }
 
@@ -92,6 +101,9 @@ function snapshotMock(overrides: Record<string, unknown> = {}): Record<string, u
     ...overrides,
   };
 }
+
+/** 时钟固定为 0：没有高水位的新缓冲从 0 起编（时间纪元），断言绝对 seq 的用例用它。 */
+const FIXED_SEQ_EPOCH = (): number => 0;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -121,7 +133,13 @@ describe("localTaskApiResponder", () => {
     const { responder, posted, mock } = createHarness();
 
     await responder.handleRequest(
-      request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi", title: "T", mode: "plan" }),
+      request("r1", {
+        kind: "create",
+        workspacePath: WORKSPACE,
+        prompt: "hi",
+        title: "T",
+        mode: "plan",
+      }),
     );
 
     expect(mock.renameTask).toHaveBeenCalledWith(
@@ -141,19 +159,32 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：订阅两个动态事件，投影 task_run_started 后 events op 能读到 turn.started", async () => {
-    const { responder, posted, eventListeners, mock } = createHarness();
+    const { responder, posted, eventListeners, mock } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
     );
     expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(1);
-    expect(mock.onDynamicTaskEvent).toHaveBeenCalledWith({ workspacePath: WORKSPACE, taskId: TASK_ID });
+    expect(mock.onDynamicTaskEvent).toHaveBeenCalledWith({
+      workspacePath: WORKSPACE,
+      taskId: TASK_ID,
+    });
     expect(mock.onDynamicTaskTerminalOutcome).toHaveBeenCalledTimes(1);
     expect(mock.onDynamicTaskTerminalOutcome).toHaveBeenCalledWith(TASK_ID);
 
     eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
 
     expect(posted.at(-1)).toMatchObject({
@@ -181,7 +212,11 @@ describe("localTaskApiResponder", () => {
 
     expect(mock.sendPrompt).toHaveBeenCalledTimes(1);
     expect(mock.sendPrompt).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: TASK_ID, content: "hello", clientMode: "desktop-continuous" }),
+      expect.objectContaining({
+        taskId: TASK_ID,
+        content: "hello",
+        clientMode: "desktop-continuous",
+      }),
     );
     const params = mock.sendPrompt.mock.calls[0]![0] as {
       traceId: string;
@@ -194,9 +229,16 @@ describe("localTaskApiResponder", () => {
     expect(body.commandId).toMatch(UUID_RE);
     // 受理也发 input.queued：GUI 运行中默认提交会被 CLI 排队或引导，对账方需要知道有输入进入。
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
-    const events = (posted.at(-1)!.body as { events: Array<{ type: string; commandId: string }> }).events;
+    const events = (posted.at(-1)!.body as { events: Array<{ type: string; commandId: string }> })
+      .events;
     expect(events.at(-1)).toMatchObject({ type: "input.queued", commandId: body.commandId });
   });
 
@@ -253,7 +295,13 @@ describe("localTaskApiResponder", () => {
     expect(body.commandId).toMatch(UUID_RE);
 
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (posted.at(-1)!.body as { events: Array<{ type: string }> }).events;
     // 受理不自产 input.steered：由 turn_steer_queued 流事件投影统一发出。
@@ -277,19 +325,29 @@ describe("localTaskApiResponder", () => {
     );
 
     // CLI 真实形状：pendingInputId 带 "queue_" 前缀，inputId=envelope.commandId 才与应答可对账。
-    eventListeners[0]!({ type: "turn_steer_queued", pendingInputId: "queue_pi-1", inputId: "pi-1" });
+    eventListeners[0]!({
+      type: "turn_steer_queued",
+      pendingInputId: "queue_pi-1",
+      inputId: "pi-1",
+    });
     eventListeners[0]!({ type: "turn_steer_status", status: "drained" });
     eventListeners[0]!({ type: "turn_steer_status", status: "discarded", reason: "turn ended" });
 
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (
       posted.at(-1)!.body as { events: Array<{ type: string; commandId?: string; error?: string }> }
     ).events;
-    expect(events.some((event) => event.type === "input.steered" && event.commandId === "pi-1")).toBe(
-      true,
-    );
+    expect(
+      events.some((event) => event.type === "input.steered" && event.commandId === "pi-1"),
+    ).toBe(true);
     expect(events.some((event) => event.type === "steer.injected")).toBe(true);
     const fellBack = events.find((event) => event.type === "steer.fellBack");
     expect(fellBack).toMatchObject({ type: "steer.fellBack", error: "turn ended" });
@@ -320,7 +378,13 @@ describe("localTaskApiResponder", () => {
     });
 
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (posted.at(-1)!.body as { events: Array<{ type: string; commandId?: string }> })
       .events;
@@ -351,7 +415,13 @@ describe("localTaskApiResponder", () => {
     expect(body.commandId).toMatch(UUID_RE);
     // 普通发送受理自产 input.queued（运行中 steer 才不自产）。
     await responder.handleRequest(
-      request("r3", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r3", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (posted.at(-1)!.body as { events: Array<{ type: string; commandId: string }> })
       .events;
@@ -374,7 +444,13 @@ describe("localTaskApiResponder", () => {
     eventListeners[0]!({ type: "turn_steer_queued", pendingInputId: "pi-legacy" });
 
     await responder.handleRequest(
-      request("r4", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r4", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (posted.at(-1)!.body as { events: Array<{ type: string; commandId?: string }> })
       .events;
@@ -461,14 +537,26 @@ describe("localTaskApiResponder", () => {
   });
 
   it("events：长轮询在事件到达后立刻 resolve 且带新事件", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
-      request("r1", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r1", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     expect(posted.at(-1)).toMatchObject({ status: 200, body: { events: [], nextSeq: 0 } });
 
     const pending = responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 5000 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 5000,
+      }),
     );
     eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
     await pending;
@@ -483,16 +571,28 @@ describe("localTaskApiResponder", () => {
   }, 8000);
 
   it("events：after=0 不 resync 返回全部；client 落后出缺口 → {resync:true}", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
-      request("r0", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r0", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
 
     for (let i = 0; i < 3; i += 1) {
       eventListeners[0]!({ type: "task_run_started", turnId: `t${i}` });
     }
     await responder.handleRequest(
-      request("r1", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r1", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const all = posted.at(-1)!.body as {
       events: unknown[];
@@ -508,7 +608,13 @@ describe("localTaskApiResponder", () => {
       eventListeners[0]!({ type: "task_run_started", turnId: `bulk-${i}` });
     }
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 1, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 1,
+        waitMs: 0,
+      }),
     );
     expect(posted.at(-1)).toEqual({
       type: "local-task-api-response",
@@ -534,7 +640,10 @@ describe("localTaskApiResponder", () => {
       }),
     );
 
-    expect(mock.getTaskMeta).toHaveBeenCalledWith({ taskId: "task-other", workspacePath: WORKSPACE });
+    expect(mock.getTaskMeta).toHaveBeenCalledWith({
+      taskId: "task-other",
+      workspacePath: WORKSPACE,
+    });
     expect(mock.sendPrompt).not.toHaveBeenCalled();
     expect(mock.listActiveTaskIds).not.toHaveBeenCalled();
     expect(posted.at(-1)).toMatchObject({ status: 404, body: { error: "task_not_found" } });
@@ -546,14 +655,20 @@ describe("localTaskApiResponder", () => {
       request("r1", { kind: "stop", workspacePath: WORKSPACE, taskId: TASK_ID }),
     );
     await denied.responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     expect(denied.mock.stopGeneration).not.toHaveBeenCalled();
     expect(denied.mock.onDynamicTaskEvent).not.toHaveBeenCalled();
     expect(denied.posted.at(-2)).toMatchObject({ status: 404, body: { error: "task_not_found" } });
     expect(denied.posted.at(-1)).toMatchObject({ status: 404, body: { error: "task_not_found" } });
 
-    const allowed = createHarness();
+    const allowed = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await allowed.responder.handleRequest(
       request("r1", { kind: "stop", workspacePath: WORKSPACE, taskId: TASK_ID }),
     );
@@ -564,7 +679,13 @@ describe("localTaskApiResponder", () => {
     expect(allowed.posted.at(-1)).toMatchObject({ ok: true, status: 202, body: { ok: true } });
 
     await allowed.responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     expect(allowed.mock.onDynamicTaskEvent).toHaveBeenCalledTimes(1);
     expect(allowed.posted.at(-1)).toMatchObject({ status: 200, body: { events: [], nextSeq: 0 } });
@@ -577,9 +698,7 @@ describe("localTaskApiResponder", () => {
       post: (message) => posted.push(message),
     });
 
-    await responder.handleRequest(
-      request("r1", { kind: "list", workspacePath: WORKSPACE }),
-    );
+    await responder.handleRequest(request("r1", { kind: "list", workspacePath: WORKSPACE }));
 
     expect(posted.at(-1)).toMatchObject({ status: 503, body: { error: "unavailable_host" } });
   });
@@ -605,15 +724,16 @@ describe("localTaskApiResponder", () => {
 
   it("list：tasks 投影按 active 集合标 running/idle", async () => {
     const { responder, posted, mock } = createHarness();
-    mock.listTasks.mockImplementation(async () => [
-      { taskId: "a", title: "A", updatedAt: 1 },
-      { taskId: "b", title: "B", updatedAt: 2 },
-    ] as never);
+    mock.listTasks.mockImplementation(
+      async () =>
+        [
+          { taskId: "a", title: "A", updatedAt: 1 },
+          { taskId: "b", title: "B", updatedAt: 2 },
+        ] as never,
+    );
     mock.listActiveTaskIds.mockImplementation(async () => ["a"]);
 
-    await responder.handleRequest(
-      request("r1", { kind: "list", workspacePath: WORKSPACE }),
-    );
+    await responder.handleRequest(request("r1", { kind: "list", workspacePath: WORKSPACE }));
 
     const tasks = (posted.at(-1)!.body as { tasks: Array<Record<string, unknown>> }).tasks;
     expect(tasks[0]).toMatchObject({ taskId: "a", title: "A", status: "running", updatedAt: 1 });
@@ -649,7 +769,13 @@ describe("localTaskApiResponder", () => {
     expect(posted.at(-1)).toMatchObject({ status: 202, body: { delivery: "sent" } });
 
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     const events = (posted.at(-1)!.body as { events: Array<{ type: string }> }).events;
     expect(events.some((event) => event.type === "input.queued")).toBe(true);
@@ -711,7 +837,11 @@ describe("localTaskApiResponder", () => {
   });
 
   it("终态修剪：succeeded 终态后延迟释放 buffer，流事件不再入 buffer、events 查询懒建新 buffer", async () => {
-    const { responder, posted, eventListeners, terminalListeners, mock } = createHarness();
+    const { responder, posted, eventListeners, terminalListeners, mock } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
@@ -727,7 +857,13 @@ describe("localTaskApiResponder", () => {
     // 修剪后 buffer 已移除：流事件（含 disposed 订阅迟到的投递）不再累积。
     streamListener({ type: "task_run_started", turnId: "after-prune" });
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
 
     expect(posted.at(-1)).toMatchObject({
@@ -740,9 +876,15 @@ describe("localTaskApiResponder", () => {
   });
 
   it("events：挂起唤醒按该请求的 after 过滤——只投新事件，不重发已读旧事件", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
-      request("r0", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r0", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
     eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
     eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
@@ -750,41 +892,214 @@ describe("localTaskApiResponder", () => {
     // after=2（两条旧事件都已读过）：请求时无积压 → 真挂起；唤醒只应投第 3 条。
     // （若 after=1 且 seq2 已在 buffer，seq2 已满足 seq>after，会在注册 waiter 前走积压即返，测不到唤醒过滤。）
     const pending = responder.handleRequest(
-      request("r1", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 2, waitMs: 5000 }),
+      request("r1", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 2,
+        waitMs: 5000,
+      }),
     );
     await new Promise((resolve) => setTimeout(resolve, 0)); // 等挂起注册落地
     eventListeners[0]!({ type: "task_run_started", turnId: "t3" });
     await pending;
 
-    const body = posted.at(-1)!.body as { events: Array<{ seq: number; turnId: string }>; nextSeq: number };
+    const body = posted.at(-1)!.body as {
+      events: Array<{ seq: number; turnId: string }>;
+      nextSeq: number;
+    };
     expect(body.nextSeq).toBe(3);
     expect(body.events).toHaveLength(1);
     expect(body.events[0]).toMatchObject({ seq: 3, type: "turn.started", turnId: "t3" });
     expect(body.events.some((event) => event.seq <= 2)).toBe(false);
   }, 8000);
 
-  it("events：终态修剪懒重建后 after>0 → resync；after=0 → 从 0 开始跟", async () => {
-    const { responder, posted, eventListeners, terminalListeners } = createHarness();
+  it("events：终态修剪懒重建后旧水位落在高水位之前 → resync；after=0 → 从当前 nextSeq 开始跟", async () => {
+    const { responder, posted, eventListeners, terminalListeners } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
     );
     eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
     terminalListeners[0]!({ outcome: "succeeded" });
     await new Promise((resolve) => setTimeout(resolve, 30)); // terminalPruneDelayMs=10，确保修剪已落地
 
-    // 旧 buffer 已整体释放、seq 历史作废：旧水位 after=1 只能 resync（先 ensure 新 buffer 收集后续事件）。
+    // 旧 buffer 已整体释放、seq 2 未读：旧水位 after=1 只能 resync（先 ensure 新 buffer 收集后续事件）。
     await responder.handleRequest(
-      request("r2", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 1, waitMs: 0 }),
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 1,
+        waitMs: 0,
+      }),
     );
     expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
 
-    // after=0：新 buffer 已存在（上一次调用懒建），从 0 开始跟。
+    // after=0：新 buffer 已存在（上一次调用懒建），从当前 nextSeq（释放时的高水位）开始跟。
     await responder.handleRequest(
-      request("r3", { kind: "events", workspacePath: WORKSPACE, taskId: TASK_ID, after: 0, waitMs: 0 }),
+      request("r3", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
     );
-    expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { events: [], nextSeq: 0 } });
+    expect(posted.at(-1)).toMatchObject({
+      ok: true,
+      status: 200,
+      body: { events: [], nextSeq: 2 },
+    });
   });
+
+  it("events：没有高水位的新缓冲从时间纪元起编——全新 responder 上 send 后涨到 3 条，旧水位 after=2 → resync", async () => {
+    const { responder, posted, eventListeners } = createHarness();
+    await responder.handleRequest(
+      request("r1", {
+        kind: "send",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        text: "hi",
+        delivery: "auto",
+      }),
+    );
+    // send 的 input.queued + 两条流事件：新缓冲共 3 条。
+    eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
+    await responder.handleRequest(
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 2,
+        waitMs: 0,
+      }),
+    );
+    expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+
+    await responder.handleRequest(
+      request("r3", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
+    );
+    const body = posted.at(-1)!.body as { events: Array<{ seq: number }>; nextSeq: number };
+    expect(body.events).toHaveLength(3);
+    expect(Number.isSafeInteger(body.nextSeq)).toBe(true);
+    expect(body.events[0]!.seq).toBeGreaterThan(1_000_000);
+    expect(body.events.map((event) => event.seq - body.events[0]!.seq)).toEqual([0, 1, 2]);
+  });
+
+  it("events：高水位被淘汰的任务重建时不接旧编号——释放前 nextSeq 为 H，重建后 after=H → resync", async () => {
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
+    const send = (id: string, taskId: string) =>
+      responder.handleRequest(
+        request(id, {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId,
+          text: "hi",
+          delivery: "auto",
+        }),
+      );
+    const eventsBody = async (id: string, taskId: string, after: number) => {
+      await responder.handleRequest(
+        request(id, { kind: "events", workspacePath: WORKSPACE, taskId, after, waitMs: 0 }),
+      );
+      return posted.at(-1)!.body as { nextSeq?: number; resync?: true };
+    };
+    // 第一个任务先建缓冲，再有 10000 个任务建缓冲；一次回收按建缓冲先后释放全部，
+    // 高水位表超上限，第一个任务的高水位被淘汰。
+    await send("r0", TASK_ID);
+    const highWater = (await eventsBody("r0-events", TASK_ID, 0)).nextSeq!;
+    for (let index = 0; index < 10_000; index += 1) await send(`r-${index}`, `task-other-${index}`);
+    await responder.handleRequest(
+      request("rc", { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds: [] }),
+    );
+    expect(posted.at(-1)).toMatchObject({ body: { outcome: "released" } });
+
+    await send("r1", TASK_ID);
+    eventListeners.at(-1)!({ type: "task_run_started", turnId: "t1" });
+    eventListeners.at(-1)!({ type: "task_run_started", turnId: "t2" });
+    // 高水位若没被淘汰，重建会接着 H 编号、after=H 照常接着收；被淘汰则只能 resync。
+    expect(await eventsBody("r2", TASK_ID, highWater)).toEqual({ resync: true });
+  }, 30_000);
+
+  it("events：时钟固定时连建两个新缓冲，第二个起点 = 第一个已发出的最大 seq + 1", async () => {
+    const { responder, posted, eventListeners } = createHarness({}, undefined, () => 1_000);
+    await responder.handleRequest(
+      request("r1", {
+        kind: "send",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        text: "hi",
+        delivery: "auto",
+      }),
+    );
+    eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
+    // 第一个缓冲起点 1000：input.queued 1001，两条流事件 1002、1003。
+    await responder.handleRequest(
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: "task-2",
+        after: 0,
+        waitMs: 0,
+      }),
+    );
+    expect(posted.at(-1)).toMatchObject({ body: { events: [], nextSeq: 1_004 } });
+  });
+
+  it("events：时钟回拨后高水位被淘汰的任务，重建起点仍大于旧 after", async () => {
+    let clock = 5_000;
+    const { responder, posted, eventListeners } = createHarness({}, undefined, () => clock);
+    const send = (id: string, taskId: string) =>
+      responder.handleRequest(
+        request(id, {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId,
+          text: "hi",
+          delivery: "auto",
+        }),
+      );
+    const eventsBody = async (id: string, after: number) => {
+      await responder.handleRequest(
+        request(id, {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after,
+          waitMs: 0,
+        }),
+      );
+      return posted.at(-1)!.body as { nextSeq?: number; resync?: true };
+    };
+    await send("r0", TASK_ID);
+    for (let index = 0; index < 20_000; index += 1) {
+      eventListeners[0]!({ type: "task_run_started", turnId: `t${index}` });
+    }
+    const oldAfter = (await eventsBody("r0-events", 0)).nextSeq!;
+    clock = 0; // 时钟回拨
+    for (let index = 0; index < 10_000; index += 1) await send(`r-${index}`, `task-other-${index}`);
+    await responder.handleRequest(
+      request("rc", { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds: [] }),
+    );
+
+    const rebuilt = await eventsBody("r1", 0);
+    expect(rebuilt.nextSeq!).toBeGreaterThan(oldAfter);
+    expect(await eventsBody("r2", oldAfter)).toEqual({ resync: true });
+  }, 30_000);
 
   it("create：renameTask 失败（发生在 sendPrompt 成功后）→ 201 + warning=rename_failed", async () => {
     const renamed = createHarness({
@@ -869,7 +1184,11 @@ describe("localTaskApiResponder", () => {
           models: [{ modelId: "m1", config: { optionSpecs: {} } }],
         },
       ],
-      preferredSelection: { providerId: "glm", modelId: "glm-4.7", options: { reasoningLevel: "high" } },
+      preferredSelection: {
+        providerId: "glm",
+        modelId: "glm-4.7",
+        options: { reasoningLevel: "high" },
+      },
     };
     const { responder, posted } = createHarness({}, { getView: async () => view });
 
@@ -997,7 +1316,10 @@ describe("localTaskApiResponder", () => {
           providerId: "p",
           config: {},
           models: [
-            { modelId: "m", config: { optionSpecs: { reasoningLevel: { values: ["low", "high"] } } } },
+            {
+              modelId: "m",
+              config: { optionSpecs: { reasoningLevel: { values: ["low", "high"] } } },
+            },
           ],
         },
       ],
@@ -1024,14 +1346,21 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：reasoning-level-missing 但模型无档位 → 原样透传（CLI 对无档位模型不要求）", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({
-        providers: [
-          { providerId: "p", config: {}, models: [{ modelId: "m", config: { optionSpecs: {} } }] },
-        ],
-        selectionIssue: "reasoning-level-missing",
-      }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({
+          providers: [
+            {
+              providerId: "p",
+              config: {},
+              models: [{ modelId: "m", config: { optionSpecs: {} } }],
+            },
+          ],
+          selectionIssue: "reasoning-level-missing",
+        }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1049,9 +1378,12 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：provider-not-found → 400 invalid_model_selection，不触达 createTask", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({ selectionIssue: "provider-not-found" }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({ selectionIssue: "provider-not-found" }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1071,9 +1403,12 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：model-not-found → 400 invalid_model_selection，不触达 createTask", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({ selectionIssue: "model-not-found" }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({ selectionIssue: "model-not-found" }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1093,9 +1428,12 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：reasoning-level-not-supported → 400 invalid_model_selection，不触达 createTask", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({ selectionIssue: "reasoning-level-not-supported" }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({ selectionIssue: "reasoning-level-not-supported" }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1115,9 +1453,12 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：account-connection-unavailable → 400 invalid_model_selection 且不建任务", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({ selectionIssue: "account-connection-unavailable" }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({ selectionIssue: "account-connection-unavailable" }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1140,15 +1481,18 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：无 issue → 透传 effectiveSelection（服务端归一后的选择，不用请求原值）", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({
-        effectiveSelection: {
-          providerId: "real-provider",
-          modelId: "m",
-          options: { reasoningLevel: "high" },
-        },
-      }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({
+          effectiveSelection: {
+            providerId: "real-provider",
+            modelId: "m",
+            options: { reasoningLevel: "high" },
+          },
+        }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1190,20 +1534,26 @@ describe("localTaskApiResponder", () => {
   });
 
   it("setModel：reasoning-level-missing 补最高档后调 setModel，应答 200 {ok:true}", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({
-        providers: [
-          {
-            providerId: "p",
-            config: {},
-            models: [
-              { modelId: "m", config: { optionSpecs: { reasoningLevel: { values: ["low", "high"] } } } },
-            ],
-          },
-        ],
-        selectionIssue: "reasoning-level-missing",
-      }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({
+          providers: [
+            {
+              providerId: "p",
+              config: {},
+              models: [
+                {
+                  modelId: "m",
+                  config: { optionSpecs: { reasoningLevel: { values: ["low", "high"] } } },
+                },
+              ],
+            },
+          ],
+          selectionIssue: "reasoning-level-missing",
+        }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1223,9 +1573,12 @@ describe("localTaskApiResponder", () => {
   });
 
   it("setModel：provider-not-found → 归属校验在前（getTaskMeta 已调）、400 且不调 setModel", async () => {
-    const { responder, posted, mock } = createHarness({}, {
-      getView: async () => ({ selectionIssue: "provider-not-found" }),
-    });
+    const { responder, posted, mock } = createHarness(
+      {},
+      {
+        getView: async () => ({ selectionIssue: "provider-not-found" }),
+      },
+    );
 
     await responder.handleRequest(
       request("r1", {
@@ -1242,6 +1595,362 @@ describe("localTaskApiResponder", () => {
       ok: true,
       status: 400,
       body: { error: "invalid_model_selection", message: "provider-not-found" },
+    });
+  });
+
+  describe("reclaim op（自动打开 workspace 的空闲回收，Host 侧执行）", () => {
+    const listOp = { kind: "list", workspacePath: WORKSPACE } as const;
+    const reclaimRequest = (id: string, viewedTaskIds: string[] = []) =>
+      request(id, { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds });
+    const replyOf = (posted: HostLocalTaskApiResponseMessage[], id: string) =>
+      posted.find((message) => message.requestId === id);
+    function deferred<T>() {
+      let resolve: (value: T) => void = () => {};
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    }
+
+    it("无未结束任务、无查看中任务、无在飞请求 → releaseWorkspacePreparation 恰一次，回 released", async () => {
+      const { responder, mock, posted } = createHarness();
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledWith({
+        workspacePath: WORKSPACE,
+        provider: "glm",
+      });
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        ok: true,
+        status: 200,
+        body: { outcome: "released" },
+      });
+    });
+
+    it("Host 不再自行排期：普通请求之后无论多久都不回收", async () => {
+      vi.useFakeTimers();
+      try {
+        const { responder, mock } = createHarness();
+        await responder.handleRequest(request("r1", listOp));
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("有运行中任务 → busy unfinished，不回收；任务结束后再收 reclaim → released", async () => {
+      let active = ["task-busy"];
+      const { responder, mock, posted } = createHarness({
+        listActiveTaskIds: vi.fn(async () => active),
+      });
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        status: 200,
+        body: { outcome: "busy", reason: "unfinished" },
+      });
+      active = [];
+      await responder.handleRequest(reclaimRequest("rc2"));
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("等权限/等输入的已缓冲任务算未结束（listActiveTaskIds 为空也挡住）；交互结束后 released", async () => {
+      let pending = true;
+      const { responder, mock, posted } = createHarness({
+        getTaskSnapshot: vi.fn(async () =>
+          snapshotMock({
+            runtime: pending ? { pendingElicitations: [{ requestId: "e1" }] } : {},
+          }),
+        ),
+      });
+      // create 建缓冲；listActiveTaskIds 恒为空，只有快照里的等输入能挡住回收。
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "unfinished" },
+      });
+      pending = false;
+      await responder.handleRequest(reclaimRequest("rc2"));
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+    });
+
+    it("查看中的任务属于本 workspace（getTaskMeta 命中）→ busy viewing；属于别的 workspace 或没有查看中任务（新建任务空白页）→ released", async () => {
+      const { responder, mock, posted } = createHarness({
+        getTaskMeta: vi.fn(async ({ taskId }: { taskId: string }) =>
+          taskId === "task-here" ? ({ taskId, workspacePath: WORKSPACE } as never) : null,
+        ),
+      });
+      await responder.handleRequest(reclaimRequest("rc1", ["task-elsewhere", "task-here"]));
+      expect(mock.getTaskMeta).toHaveBeenCalledWith({
+        taskId: "task-here",
+        workspacePath: WORKSPACE,
+      });
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "viewing" },
+      });
+
+      await responder.handleRequest(reclaimRequest("rc2", ["task-elsewhere"]));
+      expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
+      // 空白页没有激活任务：Main 给空列表，认不出「正在看」，照常回收（拍板接受的边界）。
+      await responder.handleRequest(reclaimRequest("rc3", []));
+      expect(replyOf(posted, "rc3")).toMatchObject({ body: { outcome: "released" } });
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
+    });
+
+    it("有在飞请求 → busy activity，不回收；在飞请求结清后 released", async () => {
+      const listing = deferred<never[]>();
+      const { responder, mock, posted } = createHarness({
+        listTasks: vi.fn(() => listing.promise),
+      });
+      const inFlight = responder.handleRequest(request("r1", listOp));
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "activity" },
+      });
+      listing.resolve([]);
+      await inFlight;
+      await responder.handleRequest(reclaimRequest("rc2"));
+      expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("判定期间有新请求到达（已处理完）→ busy activity，本轮不回收", async () => {
+      const activeCheck = deferred<string[]>();
+      let calls = 0;
+      const { responder, mock, posted } = createHarness({
+        listActiveTaskIds: vi.fn(() => {
+          calls += 1;
+          // 第 1 次是 reclaim 的未结束判定，挂起到测试放行；其余（list op 自己）立即返回。
+          return calls === 1 ? activeCheck.promise : Promise.resolve([]);
+        }),
+      });
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await responder.handleRequest(request("r2", listOp));
+      activeCheck.resolve([]);
+      await reclaiming;
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        body: { outcome: "busy", reason: "activity" },
+      });
+    });
+
+    it("release 进行中到达的请求等回收结清后才进入服务层", async () => {
+      const releasing = deferred<void>();
+      const { responder, mock, posted } = createHarness({
+        releaseWorkspacePreparation: vi.fn(() => releasing.promise),
+      });
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await vi.waitFor(() => expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1));
+
+      const during = responder.handleRequest(request("r-during", listOp));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(mock.listTasks).not.toHaveBeenCalled();
+      expect(replyOf(posted, "r-during")).toBeUndefined();
+
+      releasing.resolve();
+      await reclaiming;
+      await during;
+      expect(mock.listTasks).toHaveBeenCalledTimes(1);
+      expect(replyOf(posted, "r-during")).toBeDefined();
+      expect(replyOf(posted, "rc1")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("回收闸覆盖释放缓冲整段：回收进行中到达的 send 在回收结束后新建的订阅不被释放、照常收事件", async () => {
+      // 防的回归：把释放缓冲挪到闸外（闸只盖 release）并在两者之间插入 await，等闸的 send 会先重建
+      // 缓冲与订阅、随后被本次释放误删。现有实现下微任务顺序本就安全，本用例不证明修复的必要性。
+      const releasing = deferred<void>();
+      const disposes: Array<ReturnType<typeof vi.fn>> = [];
+      const { responder, mock, posted, eventListeners } = createHarness({
+        releaseWorkspacePreparation: vi.fn(() => releasing.promise),
+        onDynamicTaskEvent: vi.fn(() => (listener: (event: unknown) => void) => {
+          eventListeners.push(listener);
+          const dispose = vi.fn();
+          disposes.push(dispose);
+          return { dispose };
+        }),
+      });
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await vi.waitFor(() => expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1));
+      const during = responder.handleRequest(
+        request("r-send", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      releasing.resolve();
+      await reclaiming;
+      await during;
+
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(2);
+      expect(disposes[0]).toHaveBeenCalledTimes(1);
+      expect(disposes[1]).not.toHaveBeenCalled();
+      eventListeners.at(-1)!({ type: "task_run_started", turnId: "n1" });
+      await responder.handleRequest(
+        request("r-events", {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after: 0,
+          waitMs: 0,
+        }),
+      );
+      const body = replyOf(posted, "r-events")!.body as { events: Array<{ type: string }> };
+      expect(body.events.map((event) => event.type)).toContain("turn.started");
+    });
+
+    it("回收成功后释放该 workspace 的事件缓冲与流订阅：再发消息新建缓冲、订阅 +1，旧水位回 resync", async () => {
+      const disposes: Array<ReturnType<typeof vi.fn>> = [];
+      const { responder, mock, posted, eventListeners } = createHarness({
+        onDynamicTaskEvent: vi.fn(() => (listener: (event: unknown) => void) => {
+          eventListeners.push(listener);
+          const dispose = vi.fn();
+          disposes.push(dispose);
+          return { dispose };
+        }),
+      });
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(1);
+      eventListeners[0]!({ type: "task_run_started", taskId: TASK_ID, turnId: "turn-1" });
+      eventListeners[0]!({ type: "task_run_started", taskId: TASK_ID, turnId: "turn-2" });
+
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(disposes[0]).toHaveBeenCalledTimes(1);
+
+      await responder.handleRequest(
+        request("r2", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(2);
+
+      await responder.handleRequest(
+        request("r3", {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after: 1,
+          waitMs: 0,
+        }),
+      );
+      expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+    });
+
+    it("回收后重建的缓冲接着旧高水位编号：新缓冲刚建或已涨到 ≥ 旧 after 时，旧水位都回 resync；恰为高水位的接着收", async () => {
+      const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
+      const eventsAfter = async (id: string, after: number) => {
+        await responder.handleRequest(
+          request(id, {
+            kind: "events",
+            workspacePath: WORKSPACE,
+            taskId: TASK_ID,
+            after,
+            waitMs: 0,
+          }),
+        );
+        return posted.at(-1)!.body as {
+          events?: Array<{ seq: number }>;
+          nextSeq?: number;
+          resync?: true;
+        };
+      };
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      for (const turnId of ["t1", "t2", "t3"]) {
+        eventListeners[0]!({ type: "task_run_started", turnId });
+      }
+      await responder.handleRequest(reclaimRequest("rc1")); // 旧高水位 3，客户端只读到 1
+
+      await responder.handleRequest(
+        request("r2", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      expect(await eventsAfter("r3", 1)).toEqual({ resync: true }); // 新缓冲只有 send 的 input.queued
+      for (const turnId of ["n1", "n2", "n3"]) {
+        eventListeners.at(-1)!({ type: "task_run_started", turnId });
+      }
+      expect(await eventsAfter("r4", 1)).toEqual({ resync: true }); // 新缓冲已涨过旧 after
+      // 新缓冲从 4 编号：send 的 input.queued 是 4，新一轮 3 条是 5..7。
+      const caughtUp = await eventsAfter("r5", 3);
+      expect(caughtUp.nextSeq).toBe(7);
+      expect(caughtUp.events?.map((event) => event.seq)).toEqual([4, 5, 6, 7]);
+    });
+
+    it("release 失败只记日志、不抛出，回 busy failed；之后再收 reclaim 照常执行", async () => {
+      let fail = true;
+      const { responder, mock, posted, log } = createHarness({
+        releaseWorkspacePreparation: vi.fn(async () => {
+          if (fail) throw new Error("boom");
+        }),
+      });
+      await responder.handleRequest(reclaimRequest("rc1"));
+      expect(replyOf(posted, "rc1")).toMatchObject({
+        ok: true,
+        status: 200,
+        body: { outcome: "busy", reason: "failed" },
+      });
+      // 断言失败分支自己的日志原文：其它回收日志不含这句，删掉失败分支即变红。
+      expect(
+        log.mock.calls.some(
+          (call) =>
+            String(call[0]).includes("reclaim auto-opened workspace failed") &&
+            String(call[0]).includes("boom"),
+        ),
+      ).toBe(true);
+      fail = false;
+      await responder.handleRequest(reclaimRequest("rc2"));
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
+      expect(replyOf(posted, "rc2")).toMatchObject({ body: { outcome: "released" } });
+    });
+
+    it("回收日志不含 workspace 路径（ws=8 位十六进制）；普通请求不打日志", async () => {
+      let active = ["task-busy"];
+      const { responder, log } = createHarness({
+        listActiveTaskIds: vi.fn(async () => active),
+        releaseWorkspacePreparation: vi.fn(async () => {
+          throw new Error(`cannot release ${WORKSPACE}`);
+        }),
+      });
+      await responder.handleRequest(request("r1", listOp));
+      await responder.handleRequest(request("r2", listOp));
+      expect(log).not.toHaveBeenCalled();
+
+      await responder.handleRequest(reclaimRequest("rc1")); // deferred
+      active = [];
+      await responder.handleRequest(reclaimRequest("rc2")); // failed
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines.some((line) => line.includes("reclaim deferred"))).toBe(true);
+      expect(lines.some((line) => line.includes("reclaim auto-opened workspace failed"))).toBe(
+        true,
+      );
+      for (const line of lines) {
+        expect(line).not.toContain(WORKSPACE);
+        expect(line).toMatch(/ws=[0-9a-f]{8}\b/);
+      }
     });
   });
 });

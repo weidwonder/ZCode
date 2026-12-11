@@ -1,6 +1,146 @@
 import { requestSecurityMessagesEnUS } from "@/request-security-edition/messages.js";
 /** English translations */
 const enUS: Record<string, string> = {
+  "codingPlan.credits.title": "Credits packs",
+  "codingPlan.credits.info": "Credits usage information",
+  "codingPlan.credits.rules":
+    "Credits are used automatically when your 5-hour or weekly plan quota runs out. Packs expiring first are used first.",
+  "codingPlan.credits.rulesLink": "Credits pack usage rules",
+  "codingPlan.credits.history": "Purchase history",
+  "codingPlan.credits.buy": "Buy now",
+  "codingPlan.credits.used": "used",
+  "codingPlan.credits.expires": "Expires: {time}",
+  "codingPlan.credits.empty": "No active credits packs",
+  "codingPlan.credits.loadFailed": "Unable to load credits balance. Refresh to try again.",
+  "codingPlan.credits.planRequired":
+    "An active personal paid plan is required to use credits. Purchase history is still available.",
+  "codingPlan.credits.limit":
+    "Monthly purchase limit reached. Try again next calendar month (Beijing time).",
+  "codingPlan.credits.purchaseUnavailable":
+    "Purchase eligibility is unavailable. Refresh to try again.",
+  "codingPlan.credits.purchaseIneligible": "Your plan is not eligible to buy credits packs.",
+  "codingPlan.credits.purchaseNoProducts": "No credits packs are currently available for purchase.",
+  "codingPlan.credits.purchaseUnsupportedVersion":
+    "This plan version does not support buying credits packs.",
+
+  "newTab.unavailable": "Unavailable in this environment",
+  "newTab.open": "Open",
+  "newTab.recent": "Recently opened",
+  "newTab.searchPlaceholder": "Search files or enter a URL",
+  "newTab.filesPlaceholder": "Search files",
+  "newTab.openWebsite": "Open website",
+  "newTab.results": "Search results",
+  "newTab.loading": "Searching files…",
+  "newTab.searchError": "Could not search files",
+  "newTab.retry": "Retry",
+  "newTab.noResults": "No results",
+  "newTab.noRecent": "No recently opened websites",
+  "newTab.remove": "Remove from recent",
+  "newTab.showMore": "Show more",
+  "newTab.showLess": "Show less",
+  "preinstalledTools.purpose.python":
+    "Runs document plugin scripts and provides spreadsheet, Word, and PDF libraries",
+  "preinstalledTools.purpose.qpdf": "Splits, merges, encrypts, and repairs PDF files",
+  "preinstalledTools.purpose.pandoc": "Reads the contents of Word documents",
+  "preinstalledTools.purpose.poppler": "Converts PDF pages to images and extracts text",
+  "preinstalledTools.phase.queued": "Waiting for other tools to finish preparing…",
+  "preinstalledTools.update": "Update",
+  "preinstalledTools.status.update-available": "Update available",
+  "preinstalledTools.currentInfo": "Currently using version {current}.",
+  "preinstalledTools.updateInfo":
+    "Currently using version {current}. Version {version} requires about {download} MB to download and {installed} GB to install.",
+  "preinstalledTools.delete": "Delete",
+  "preinstalledTools.deleteTitle": "Delete {name}?",
+  "preinstalledTools.deleteDescription": "This will free about {size} GB of disk space.",
+  "preinstalledTools.deleteNotice.python":
+    "Python packages added by the Agent will also be deleted.",
+  "preinstalledTools.deleteAutoNotice":
+    "With automatic preinstall enabled, ZCode will download it again the next time it starts.",
+  "preinstalledTools.deleteCancel": "Cancel",
+  "preinstalledTools.deletionBlocked": "{name} is being used by the Agent. Please try again later.",
+  "resourceManager.storage.category.preinstalledTools": "Preinstalled tools",
+  "resourceManager.storage.categoryDescription.preinstalledTools":
+    "Managed document tools. Delete them from Help → Preinstalled tools.",
+  "preinstalledTools.autoInstall": "Automatic preinstall",
+  "preinstalledTools.entryOutOfSync":
+    "Your setting is saved but has not taken effect. Please retry.",
+  "preinstalledTools.agentEnabled": "Agent uses preinstalled version",
+  "preinstalledTools.agentEnabledDescription":
+    "Turn this off to let the Agent use {name} already installed on this computer.",
+  "preinstalledTools.autoInstallDescription":
+    "Prepare tools in the background when ZCode starts. Turning this off stops future automatic downloads. Installed tools remain available.",
+  "preinstalledTools.remoteNotice":
+    "A remote workspace is open. This dialog manages this computer and does not install tools on the remote device.",
+  "preinstalledTools.download": "Download",
+  "preinstalledTools.cancel": "Cancel download",
+  "preinstalledTools.retry": "Retry",
+  "preinstalledTools.commandFailed": "The operation could not be completed. Please retry.",
+  "preinstalledTools.title": "Preinstalled tools",
+  "preinstalledTools.description": "These tools are installed on this computer for document tasks.",
+  "preinstalledTools.purpose.libreoffice":
+    "For document to PDF conversion, presentation conversion, and spreadsheet formula recalculation",
+  "preinstalledTools.loading": "Loading…",
+  "preinstalledTools.loadFailed":
+    "Preinstalled tools could not start. Restart ZCode and try again. If the problem continues, report it via Help → Export logs.",
+  "preinstalledTools.unavailable": "This version does not provide this tool yet.",
+  "preinstalledTools.readyInfo": "Version {version} · {size} GB used",
+  "preinstalledTools.downloadInfo": "Downloading {loaded} / {total} MB",
+  "preinstalledTools.sizeInfo":
+    "About {download} MB to download; {installed} GB after installation",
+  "preinstalledTools.status.not-installed": "Not installed",
+  "preinstalledTools.status.preparing": "Preparing",
+  "preinstalledTools.status.ready": "Ready",
+  "preinstalledTools.status.failed": "Preparation failed",
+  "preinstalledTools.phase.verifying": "Verifying files…",
+  "preinstalledTools.phase.extracting": "Extracting…",
+  "preinstalledTools.phase.checking": "Checking whether the tool can run…",
+  "preinstalledTools.error.network":
+    "Cannot connect to the download server. Check your network or proxy settings.",
+  "preinstalledTools.error.interrupted": "Download interrupted. Please retry.",
+  "preinstalledTools.error.disk-space":
+    "Not enough disk space. About {size} GB of free space is required.",
+  "preinstalledTools.error.checksum": "The downloaded file is corrupted. Please retry.",
+  "preinstalledTools.error.extract": "Extraction failed. Please retry.",
+  "preinstalledTools.error.runtime":
+    "The tool cannot run on this computer. Report the issue via Help → Export logs.",
+  "preinstalledTools.error.unsupported": "This system is not supported yet.",
+  "chat.capsule.todo.running": "In progress",
+  "chat.capsule.todo.completed": "Completed",
+  "chat.capsule.todo.pending": "Pending",
+  "chat.capsule.files.one": "{count} file changed",
+  "chat.capsule.files": "{count} files changed",
+  "chat.capsule.activity.completed": "Completed",
+  "chat.capsule.activity.stopped": "Stopped",
+  "chat.capsule.activity.failed": "Failed",
+  "chat.capsule.activity.running": "Active",
+  "chat.capsule.activity.finished": "Finished",
+  "chat.capsule.activity.history": "Activity history",
+  "chat.capsule.activityLabel": "Activity",
+  "chat.capsule.staged": "Staged",
+  "chat.capsule.unstaged": "Unstaged",
+  "chat.capsule.fileChanged": "Changed",
+  "chat.capsule.goal.failed": "Failed",
+  "chat.capsule.goal.verified": "Completed",
+  "chat.capsule.goal.verifying": "Verifying",
+  "chat.capsule.goal.paused": "Paused",
+  "chat.capsule.goal.notSatisfied": "Not achieved",
+
+  "plugin.discovery.installAndEnable": "Install and enable in this workspace",
+  "plugin.discovery.enableInWorkspace": "Enable in this workspace",
+  "plugin.discovery.workspaceInstall":
+    "Install the plugin and enable it in this workspace. Other workspace settings stay unchanged; configuration or authorization may still be required.",
+  "plugins.startupTimeout":
+    "Plugin loading timed out. Plugin skills, commands, MCP servers and hooks are unavailable for this run. Restart the app to try again.",
+  "imageEditor.addedToChat": "Added. You can remove it before sending.",
+  "imageEditor.unsavedTitle": "Your drawing has not been added",
+  "imageEditor.unsavedDescription": "Add the edited image to chat?",
+  "imageEditor.keepEditing": "Keep editing",
+  "imageEditor.discard": "Discard changes",
+  "preview.image.saveAndOpen": "Save and open",
+  "preview.image.saveAndChooseApp": "Save a copy and choose an app",
+  "preview.image.annotate": "Draw",
+  "preview.image.resetZoom": "Reset zoom",
+  "preview.image.actionFailed": "Could not complete the image action. Please try again.",
   "preview.image.copy": "Copy image",
   "preview.image.actions": "Image actions",
   "preview.image.added": "Added to chat",
@@ -9,8 +149,91 @@ const enUS: Record<string, string> = {
   "preview.image.copied": "Image copied",
   "preview.image.copyFailed": "Could not copy image. Check clipboard access and try again.",
   "archives.nav": "Archive management",
+  "conversationShare.manage.nav": "Shares",
+  "conversationShare.manage.loginTitle": "Sign in to manage your shares",
+  "conversationShare.manage.loginDescription":
+    "Sign in with the account you used to create the shares.",
+  "conversationShare.manage.login": "Sign in",
+  "conversationShare.manage.loading": "Loading…",
+  "conversationShare.manage.loadFailed": "Unable to load your shares.",
+  "conversationShare.manage.retry": "Retry",
+  "conversationShare.manage.emptyTitle": "No active shares",
+  "conversationShare.manage.emptyDescription":
+    "Conversations you share appear here. Expired shares are not shown.",
+  "conversationShare.manage.statusActive": "Active",
+  "conversationShare.manage.statusRevoked": "Stopped",
+  "conversationShare.manage.visibilityPrivate": "Only me",
+  "conversationShare.manage.visibilityLink": "Anyone with the link",
+  "conversationShare.manage.importReadonly": "View only",
+  "conversationShare.manage.importImportable": "Import & continue",
+  "conversationShare.manage.remainingDay": "1 day left",
+  "conversationShare.manage.remainingDays": "{count} days left",
+  "conversationShare.manage.remainingHour": "1 hour left",
+  "conversationShare.manage.remainingHours": "{count} hours left",
+  "conversationShare.manage.remainingLessThanHour": "Less than 1 hour left",
+  "conversationShare.manage.createdAt": "Created {time}",
+  "conversationShare.manage.expiresAt": "Expires {time}",
+  "conversationShare.manage.openConversation": "Go to conversation",
+  "conversationShare.manage.copyLink": "Copy link",
+  "conversationShare.manage.copied": "Copied",
+  "conversationShare.manage.open": "Open share page",
+  "conversationShare.manage.more": "More actions",
+  "conversationShare.manage.revoke": "Stop sharing",
+  "conversationShare.manage.restore": "Resume sharing",
+  "conversationShare.manage.remove": "Delete",
+  "conversationShare.manage.loadMore": "Load more",
+  "conversationShare.manage.loadingMore": "Loading…",
+  "conversationShare.manage.loadMoreFailed": "Unable to load more. Try again.",
+  "conversationShare.manage.cancel": "Cancel",
+  "conversationShare.manage.revokeTitle": "Stop this share?",
+  "conversationShare.manage.revokeDescription":
+    "The link stops working now. You can resume it later. Download links in pages that are already open expire shortly; imported copies are not affected.",
+  "conversationShare.manage.revokeDescriptionNoArtifactAccess":
+    "The link stops working now. You can resume it later. Imported copies are not affected.",
+  "conversationShare.manage.revokeDescriptionWithArtifactTtl":
+    "The link stops working now. You can resume it later. People who already opened this share can still download its attachments for up to {minutes} min; imported copies are not affected.",
+  "conversationShare.manage.removeTitle": "Delete this share?",
+  "conversationShare.manage.removeDescription":
+    "The link stops working permanently and the shared content is removed. You cannot undo this.",
+  "conversationShare.manage.removeDescriptionWithArtifactTtl":
+    "The link stops working permanently and the shared content is removed. You cannot undo this. People who already opened this share can still download its attachments for up to {minutes} min.",
+  "conversationShare.manage.rowFailed": "The action failed. Try again.",
+  "conversationShare.manage.rowRateLimited": "Too many requests. Try again later.",
+  "conversationShare.manage.rowRemovedNotice":
+    "A share is no longer available and was removed from the list.",
+  "archives.checking": "Checking…",
+  "archives.checkingProgress": "Checking sessions: {completed}/{total}…",
+  "archives.checkingDescription":
+    "Nothing is deleted during this check. Cancel at any time to stop further checks.",
+  "archives.deleteCount": "Permanently delete {count} sessions",
+  "archives.willDelete": "Will be deleted",
+  "archives.willKeep": "Will be kept",
+  "archives.cannotDelete": "Cannot be deleted now",
+  "archives.none": "None",
+  "archives.deleteItem":
+    "“{title}”: conversation, {children} owned child sessions, input history and indexes, {files} private attachment or execution record files",
+  "archives.keepFork": "Independent fork: “{title}” (may contain original conversation content)",
+  "archives.keepAttachment": "Attachment {name}: referenced by {referrers}; file will be kept",
+  "archives.previousReference": "previously confirmed conversations",
+  "archives.keepShares": "Published share links and shared copies remain unchanged and accessible.",
+  "archives.keepExternal":
+    "Workspace files, Git/worktrees, directory-level memory and checkpoints, exports, backups and application logs are outside this deletion.",
+  "archives.resumeDeletion": "“{title}”: finish the previous permanent deletion",
+  "archives.incomplete":
+    "Deletion has not been confirmed complete. Retry; removed content cannot be restored.",
+  "archives.reason.running":
+    "Work or queued input is pending. Stop the task and resolve its queue first.",
+  "archives.reason.in-use": "Another process is using this session. Close it there and retry.",
+  "archives.reason.not-found": "Original session data was not found. Nothing was deleted.",
+  "archives.reason.not-archived": "The session is no longer archived. Nothing was deleted.",
+  "archives.reason.changed": "The deletion scope changed. Review and confirm again.",
+  "archives.reason.unavailable":
+    "Cannot safely inspect or delete: the host is unavailable, its version is unsupported, or reading failed. Resolve the issue and retry.",
+  "archives.deleteFiltered": "Permanently delete filtered results",
+  "archives.deletedResult": "“{title}” permanently deleted; {count} referenced attachments kept.",
+  "archives.localDevice": "This device",
   "archives.title": "Archived sessions",
-  "archives.deleteAll": "Delete all",
+  "archives.deleteAll": "Permanently delete all",
   "archives.search": "Search archived sessions",
   "archives.clearSearch": "Clear search",
   "archives.sortLabel": "Sort by",
@@ -23,21 +246,150 @@ const enUS: Record<string, string> = {
   "archives.removed": "Removed",
   "archives.count": "{count} sessions",
   "archives.groupActions": "Archive actions for {name}",
-  "archives.delete": "Delete",
-  "archives.deleteTask": "Delete “{title}”",
+  "archives.delete": "Permanently delete",
+  "archives.deleteTask": "Permanently delete “{title}”",
   "archives.unarchive": "Unarchive",
   "archives.unarchiveAll": "Unarchive all",
   "archives.showMore": "Show more",
-  "archives.deleteTitle": "Delete {count} archived sessions?",
+  "archives.deleteTitle": "Permanently delete {count} archived sessions?",
   "archives.deleteDescription":
-    "Only the sessions in this confirmed selection will be deleted. You cannot restore them in the app.",
+    "Session records will be permanently removed from this device or their remote host. You cannot restore them in the app. Review the scope below.",
   "archives.working": "Processing…",
-  "archives.result": "Succeeded: {succeeded}; failed: {failed}; skipped after changes: {skipped}",
+  "archives.result": "Succeeded: {succeeded}; failed: {failed}; skipped: {skipped}",
   "archives.loadFailed": "Could not load archived sessions",
   "archives.retry": "Retry",
   "archives.loading": "Loading archived sessions…",
   "archives.empty": "No archived sessions",
   "archives.noResults": "No matching archived sessions",
+  "projectManagement.nav": "Project Management",
+  "projectManagement.intro":
+    "Removing a project takes it out of the sidebar and the project picker. Its sessions stay in Recent and search, and nothing on disk is touched.",
+  "projectManagement.manage": "Manage projects…",
+  "projectManagement.suggestion.title": "{count} projects look unused",
+  "projectManagement.suggestion.titleOne": "1 project looks unused",
+  "projectManagement.suggestion.missing": "{count} have a missing folder",
+  "projectManagement.suggestion.missingOne": "1 has a missing folder",
+  "projectManagement.suggestion.empty": "{count} have no sessions",
+  "projectManagement.suggestion.emptyOne": "1 has no sessions",
+  "projectManagement.suggestion.idle": "{count} idle for 90+ days",
+  "projectManagement.suggestion.idleOne": "1 idle for 90+ days",
+  "projectManagement.review": "Review {count}",
+  "projectManagement.search": "Search projects, folders or devices",
+  "projectManagement.clearSearch": "Clear search",
+  "projectManagement.filterLabel": "Show",
+  "projectManagement.filter.all": "All projects",
+  "projectManagement.filter.unused": "Looks unused · {count}",
+  "projectManagement.sortLabel": "Sort by",
+  "projectManagement.sort.lastActive": "Last active",
+  "projectManagement.sort.name": "Name",
+  "projectManagement.sort.sessions": "Sessions",
+  "projectManagement.column.project": "Project",
+  "projectManagement.column.device": "Device",
+  "projectManagement.column.sessions": "Sessions",
+  "projectManagement.column.lastActive": "Last active",
+  "projectManagement.selectAll": "Select all",
+  "projectManagement.selectProject": "Select {name}",
+  "projectManagement.rowActions": "Actions for {name}",
+  "projectManagement.removeOne": "Remove…",
+  "projectManagement.pinned": "Pinned",
+  "projectManagement.moreRoots": "{count} more folders",
+  "projectManagement.moreRootsOne": "1 more folder",
+  "projectManagement.reason.missing": "Folder missing",
+  "projectManagement.reason.empty": "No sessions",
+  "projectManagement.reason.idle": "Idle {months} months",
+  "projectManagement.never": "Never",
+  "projectManagement.offline": "Device offline",
+  "projectManagement.unremovable": "This project can’t be removed here",
+  "projectManagement.sessionsCount": "{count} sessions",
+  "projectManagement.sessionsCountOne": "1 session",
+  "projectManagement.projectsCount": "{count} projects",
+  "projectManagement.projectsCountOne": "1 project",
+  "projectManagement.showMore": "Show {count} more",
+  "projectManagement.selected": "{count} selected",
+  "projectManagement.ofShown": "of {count} shown",
+  "projectManagement.clearSelection": "Clear",
+  "projectManagement.removeSelected": "Remove {count} projects",
+  "projectManagement.removeSelectedOne": "Remove 1 project",
+  "projectManagement.confirm.title": "Remove {count} projects?",
+  "projectManagement.confirm.titleOne": "Remove 1 project?",
+  "projectManagement.confirm.description":
+    "They leave the sidebar and the project picker. Their sessions ({sessions}) stay in Recent and search. Folders on disk are not touched.",
+  "projectManagement.confirm.descriptionOne":
+    "It leaves the sidebar and the project picker. Its sessions ({sessions}) stay in Recent and search. The folder on disk is not touched.",
+  "projectManagement.confirm.remoteNote":
+    "Removed from this computer only. They stay on {device} for its other clients.",
+  "projectManagement.confirm.remoteNoteOne":
+    "Removed from this computer only. It stays on {device} for its other clients.",
+  "projectManagement.confirm.restoreLocal":
+    "Projects on this computer can be restored later from Removed projects on this page.",
+  "projectManagement.confirm.restoreRemote":
+    "To bring back a remote project later, add it again from its device.",
+  "projectManagement.confirm.data.option": "Also delete their ZCode data",
+  "projectManagement.confirm.data.optionOne": "Also delete its ZCode data",
+  "projectManagement.confirm.data.note":
+    "Sessions, session files, checkpoints and memory of the {count} projects on this computer.",
+  "projectManagement.confirm.data.noteOne":
+    "Sessions, session files, checkpoints and memory of the project on this computer.",
+  "projectManagement.confirm.data.calculating": "Calculating…",
+  "projectManagement.confirm.data.sessions": "{count} sessions and their files",
+  "projectManagement.confirm.data.sessionsOne": "1 session and its files",
+  "projectManagement.confirm.data.checkpoints": "File checkpoints",
+  "projectManagement.confirm.data.memory": "Memory",
+  "projectManagement.confirm.data.notDeleted": "Not deleted: your folders and app logs.",
+  "projectManagement.confirm.data.notDeletedRemote":
+    "Not deleted: your folders, app logs, and data on {devices}.",
+  "projectManagement.confirm.data.title": "Remove {count} projects and delete their data?",
+  "projectManagement.confirm.data.titleOne": "Remove 1 project and delete its data?",
+  "projectManagement.confirm.data.description":
+    "They leave the sidebar and the project picker. The {sessions} of the {count} projects on this computer are deleted with their files. Folders on disk are not touched.",
+  "projectManagement.confirm.data.descriptionOne":
+    "They leave the sidebar and the project picker. The {sessions} of the project on this computer are deleted with their files. Folders on disk are not touched.",
+  "projectManagement.confirm.data.noRestore":
+    "The {count} projects on this computer can’t be restored afterwards.",
+  "projectManagement.confirm.data.noRestoreOne":
+    "The project on this computer can’t be restored afterwards.",
+  "projectManagement.confirm.data.type": "Type {word} to confirm",
+  "projectManagement.confirm.data.word": "delete",
+  "projectManagement.confirm.data.confirm": "Remove and delete {size}",
+  "projectManagement.data.progress": "Deleting data of {count} projects…",
+  "projectManagement.data.progressOne": "Deleting data of 1 project…",
+  "projectManagement.data.progressAmount": "{done} of {total}",
+  "projectManagement.data.removedToast": "Removed {count} projects · freed {size}",
+  "projectManagement.data.removedToastOne": "Removed 1 project · freed {size}",
+  "projectManagement.data.deletedToast": "Deleted the data of {count} projects · freed {size}",
+  "projectManagement.data.deletedToastOne": "Deleted the data of 1 project · freed {size}",
+  "projectManagement.confirm.cancel": "Cancel",
+  "projectManagement.removedToast": "Removed {count} projects",
+  "projectManagement.removedToastOne": "Removed 1 project",
+  "projectManagement.restoredToast": "Restored {count} projects",
+  "projectManagement.restoredToastOne": "Restored 1 project",
+  "projectManagement.undo": "Undo",
+  "projectManagement.failure.remove": "{count} projects weren’t removed: {name} — {reason}",
+  "projectManagement.failure.removeOne": "1 project wasn’t removed: {name} — {reason}",
+  "projectManagement.failure.undo": "{count} projects couldn’t be restored: {name} — {reason}",
+  "projectManagement.failure.undoOne": "1 project couldn’t be restored: {name} — {reason}",
+  "projectManagement.failure.restore": "Couldn’t restore {name} — {reason}",
+  "projectManagement.failure.restoreOne": "Couldn’t restore {name} — {reason}",
+  "projectManagement.failure.purge":
+    "The data of {count} projects wasn’t deleted: {name} — {reason}",
+  "projectManagement.failure.purgeOne": "The data of 1 project wasn’t deleted: {name} — {reason}",
+  "projectManagement.retry": "Retry",
+  "projectManagement.dismiss": "Dismiss",
+  "projectManagement.removed.title": "Removed projects",
+  "projectManagement.removed.when": "Removed {time}",
+  "projectManagement.restore": "Restore",
+  "projectManagement.loading": "Loading projects…",
+  "projectManagement.loadFailed": "Could not load projects",
+  "projectManagement.empty": "No projects yet",
+  "projectManagement.noResults": "No matching projects",
+  "projectManagement.noUnused": "Nothing looks unused right now",
+  "project.dataSessionRunning": "a session is still running; try again when it finishes",
+  "project.dataSessionReferenced":
+    "a fork in another project still uses the attachments of a session, so that session was kept",
+  "project.dataDeleteFailed": "some files couldn’t be deleted",
+  "project.dataUnavailable": "this version of the agent can’t delete project data",
+  "project.undoUnavailable":
+    "This entry has no project identity, so it can’t be added back automatically.",
   "project.switchDevice": "Switch device?",
   "project.switchDeviceDescription":
     "The selected folders will be cleared. The project name will be kept.",
@@ -131,6 +483,7 @@ const enUS: Record<string, string> = {
   "taskGroup.color.purple": "Purple",
   "project.viewByProject": "By project",
   "project.viewRecentlyUpdated": "Recently updated",
+  "project.viewUnread": "Unread",
   "project.archived": "Archived",
   "project.sort": "Sort projects",
   "project.manual": "Project order",
@@ -142,6 +495,126 @@ const enUS: Record<string, string> = {
   "project.createTask": "New task",
   "project.showMore": "Show more",
   "project.restore": "Restore project",
+  "project.worktrees": "Worktrees",
+  "git.managedWorktree.name": "{repo} · {bucket}",
+  "git.managedWorktree.error.not-repository": "The project folder isn't a Git repository",
+  "git.managedWorktree.error.invalid-start-ref": "The selected starting point doesn't exist",
+  "git.managedWorktree.error.unborn-head":
+    "This repository has no commits. Create an empty initial commit to continue; staged files won't be committed.",
+  "git.managedWorktree.creation.initialize": "Create empty commit and continue",
+  "archives.reason.identity-mismatch":
+    "Couldn't verify the session belongs to this device and project. Its history wasn't deleted.",
+  "git.managedWorktree.error.start-ref-missing-subdir":
+    "The selected starting point doesn't contain the project folder",
+  "git.managedWorktree.error.bucket-exhausted": "Couldn't allocate a worktree folder",
+  "git.managedWorktree.error.worktree-dirty": "The worktree has uncommitted changes",
+  "git.managedWorktree.error.worktree-in-use": "A task is using this worktree",
+  "git.managedWorktree.error.not-managed": "This folder isn't a worktree managed by ZCode",
+  "git.managedWorktree.error.source-offline":
+    "The device that hosts this project isn't connected. Connect it and try again.",
+  "git.managedWorktree.error.git-failed": "The Git operation failed",
+  "git.managedWorktree.error.task-immovable": "Worktree tasks can't be moved to another project",
+  "git.managedWorktree.error.generic": "The worktree operation failed",
+  "git.managedWorktree.toggle.label": "worktree",
+  "git.managedWorktree.toggle.tooltip":
+    "Run in a new worktree: an isolated copy that works in parallel with your local checkout",
+  "git.managedWorktree.ref.title": "Create the new worktree from",
+  "git.managedWorktree.ref.currentHead": "Current HEAD ({ref})",
+  "git.managedWorktree.ref.detached": "detached · {sha}",
+  "git.managedWorktree.ref.localBranches": "Local branches",
+  "git.managedWorktree.ref.remoteBranches": "Remote branches",
+  "git.managedWorktree.ref.note":
+    "The new worktree is created from the selected branch. Your local branch does not change. Uncommitted changes are not included.",
+  "git.managedWorktree.creation.creating": "Creating worktree",
+  "git.managedWorktree.creation.startingSession": "Starting task",
+  "git.managedWorktree.creation.failed": "Worktree setup failed",
+  "git.managedWorktree.creation.forkTitle": "Fork in a new worktree",
+  "git.managedWorktree.creation.retry": "Retry",
+  "git.managedWorktree.creation.continueLocal": "Don't use worktree",
+  "git.managedWorktree.creation.dismiss": "Dismiss",
+  "git.managedWorktree.creation.showOutput": "Show output",
+  "git.managedWorktree.creation.hideOutput": "Hide output",
+  "git.managedWorktree.creation.sidebarRow": "Creating worktree…",
+  "git.managedWorktree.created.title": "Worktree created",
+  "git.managedWorktree.error.slash-unsupported":
+    "The first message of a worktree task can't be a command",
+  "git.managedWorktree.error.copy-failed": "Couldn't copy files listed in .worktreeinclude",
+  "git.managedWorktree.error.session-failed":
+    "The worktree was created, but the task failed to start",
+  "git.managedWorktree.error.unsupported-agent": "This Agent version doesn't support worktrees",
+  "git.managedWorktree.error.carry-failed":
+    "Couldn't carry uncommitted changes into the new worktree",
+  "git.managedWorktree.error.session-close-failed":
+    "Couldn't unload the tasks using this worktree. The worktree was kept.",
+  "git.managedWorktree.error.command-unconfirmed":
+    "Couldn't confirm whether the task started. Nothing was deleted. Try again later.",
+  "git.managedWorktree.error.removing": "This worktree is being deleted. Try again later.",
+  "git.managedWorktree.manage.unsupportedDevice":
+    "This device's ZCode version can't manage worktrees. Update the remote service first.",
+  "git.managedWorktree.manage.summary.one": "{count} worktree · about {size}",
+  "git.managedWorktree.manage.summaryCount.one": "{count} worktree",
+  "git.managedWorktree.manage.nav": "Worktrees",
+  "git.managedWorktree.manage.summary": "{count} worktrees · about {size}",
+  "git.managedWorktree.manage.summaryCount": "{count} worktrees",
+  "git.managedWorktree.manage.allProjects": "All projects",
+  "git.managedWorktree.manage.projectFilter": "Filter by project",
+  "git.managedWorktree.manage.unassigned": "No project",
+  "git.managedWorktree.manage.refresh": "Refresh",
+  "git.managedWorktree.manage.loadFailed": "Couldn't load worktrees",
+  "git.managedWorktree.manage.empty": "No worktrees yet",
+  "git.managedWorktree.manage.emptyFiltered": "This project has no worktrees",
+  "git.managedWorktree.manage.detached": "detached @ {sha}",
+  "git.managedWorktree.manage.created": "Created {time}",
+  "git.managedWorktree.manage.modified": "Modified {time}",
+  "git.managedWorktree.manage.measuring": "Calculating…",
+  "git.managedWorktree.manage.sizeEstimate":
+    "Estimated from file sizes. Hard links and copy-on-write files can be counted twice.",
+  "git.managedWorktree.manage.status.dirty": "Modified",
+  "git.managedWorktree.manage.status.missing": "Directory missing",
+  "git.managedWorktree.manage.status.sourceMissing": "Source repository missing",
+  "git.managedWorktree.manage.status.removalLeftover": "Removal incomplete",
+  "git.managedWorktree.manage.status.noTasks": "No tasks",
+  "git.managedWorktree.manage.status.creating": "Creating",
+  "git.managedWorktree.manage.status.removing": "Deleting",
+  "git.managedWorktree.manage.status.removeFailed": "Delete failed",
+  "git.managedWorktree.manage.openTask": "Open task",
+  "git.managedWorktree.manage.untitledTask": "Untitled task",
+  "git.managedWorktree.manage.archived": "Archived",
+  "git.managedWorktree.manage.more": "More actions",
+  "git.managedWorktree.manage.delete": "Delete",
+  "git.managedWorktree.manage.prune": "Remove record",
+  "git.managedWorktree.manage.pruneFailed": "Couldn't remove the record",
+  "git.managedWorktree.manage.openInEditorFailed": "Couldn't open in {editor}",
+  "git.managedWorktree.manage.confirm.title": "Delete worktree {name}?",
+  "git.managedWorktree.manage.confirm.directory": "The worktree directory will be deleted.",
+  "git.managedWorktree.manage.confirm.ignored":
+    "Ignored files, such as dependencies and build output, are also deleted.",
+  "git.managedWorktree.manage.confirm.tasks":
+    "Tasks that use it are kept, but they become read-only.",
+  "git.managedWorktree.manage.confirm.discardChanges":
+    "Uncommitted changes and untracked files will be permanently deleted. ZCode cannot restore them.",
+  "git.managedWorktree.manage.confirm.sourceMissing":
+    "The source repository no longer exists, so uncommitted changes can't be checked. You can't undo this.",
+  "git.managedWorktree.manage.confirm.removalLeftover":
+    "The last removal did not finish. The remaining folder will be deleted.",
+  "git.managedWorktree.manage.confirm.background":
+    "Deletion runs in the background. You can keep working.",
+  "git.managedWorktree.manage.error.dirty": "The worktree has uncommitted changes",
+  "git.managedWorktree.manage.error.running": "A task is running",
+  "git.managedWorktree.manage.error.terminal":
+    "Close the terminals running in this directory first",
+  "git.managedWorktree.manage.error.creating": "This worktree is still being created",
+  "git.managedWorktree.manage.error.generic": "Couldn't delete the worktree",
+  "git.managedWorktree.manage.error.tasks": "A task is using this worktree",
+  "git.managedWorktree.manage.error.removing": "This worktree is being deleted",
+  "git.managedWorktree.manage.error.sessionClose":
+    "Couldn't unload the tasks using this worktree. The worktree was kept.",
+  "chat.message.fork.here": "Fork in the current folder",
+  "chat.message.fork.hereWorktree": "Fork in the current worktree",
+  "chat.message.fork.toWorktree": "Fork into a new worktree",
+  "chat.message.fork.toWorktreeHint": "Includes uncommitted changes",
+  "chat.message.fork.worktreeUnsupported": "Not supported by this Agent version",
+  "taskList.managedWorktreeLabel": "Worktree task",
   "project.edit": "Edit project",
   "project.deviceSettings": "Remote device settings",
   "project.description":
@@ -198,6 +671,13 @@ const enUS: Record<string, string> = {
   "remote.action.cancel": "Cancel connection",
   "remote.action.update-server": "Update remote device",
   "remote.action.update-desktop": "Update desktop app",
+  "remote.action.downgrade-server": "Switch remote to {version}",
+  "remote.downgradeConfirmTitle": "Switch the remote to {version}?",
+  "remote.downgradeConfirmDescription":
+    "The remote ZCode service will switch from {current} to {version}, the same version as this desktop app. Devices that still use the newer desktop app must update the remote again when they connect. The older version may not fully show content that the newer version wrote.",
+  "remote.downgradeConfirm": "Switch",
+  "remote.downgradedHint":
+    "An older desktop app switched this remote from {from} to the current version. The remote updates only after you confirm.",
   "remote.action.install": "Install and connect",
   "remote.action.confirm-identity": "Use as a new device",
   "remote.reusedConnection":
@@ -212,6 +692,7 @@ const enUS: Record<string, string> = {
   "remote.action.retry": "Retry",
   "remote.action.none": "",
   "remote.error.authentication": "SSH authentication failed",
+  "remote.error.authenticationUnsupported": "Server requires additional verification",
   "remote.error.details": "Details",
   "remote.error.hostUnreachable.reason":
     "Check the device address and port, and make sure it is running and reachable.",
@@ -220,6 +701,10 @@ const enUS: Record<string, string> = {
   "remote.error.hostNotFound.reason": "Check the hostname or try an IP address.",
   "remote.error.hostKeyChanged.reason":
     "The device identity differs from the saved record. Verify it with your administrator before updating your known hosts.",
+  "remote.error.sourceServerReleaseDnsFailed":
+    "Unable to resolve the remote service download address",
+  "remote.error.sourceServerReleaseDnsFailed.reason":
+    "Check this device’s network or the ZCode proxy settings.",
   "remote.error.downloadFailed.reason":
     "The installation package could not be downloaded. Check your connection and retry.",
   "remote.error.uploadFailed.reason":
@@ -230,12 +715,16 @@ const enUS: Record<string, string> = {
   "remote.error.spaceInsufficient.reason": "Free up disk space on the device and retry.",
   "remote.error.permissionDenied.reason":
     "The current user cannot write to the installation directory. Check its permissions.",
+  "remote.error.platformUnsupported.reason":
+    "Remote connections support Linux and macOS on x64 and arm64. On Windows, connect through WSL or use a Linux device.",
   "remote.error.connectionCanceled.reason":
     "The connection was canceled. You can reconnect at any time.",
   "remote.error.credentialsRequired.reason":
     "Enter the password or key passphrase for this connection.",
   "remote.error.authentication.reason":
     "Check your SSH username, password or private key and retry.",
+  "remote.error.authenticationUnsupported.reason":
+    "After the password, this server asks for more verification (for example a one-time code). Only password, private key, and SSH agent sign-in are supported. Use a private key instead.",
   "remote.error.unknown.reason": "Unable to connect. Retry or view details.",
   "remote.error.hostUnreachable.wsl": "Cannot access WSL distribution",
   "remote.error.hostUnreachable.wsl.reason":
@@ -278,6 +767,10 @@ const enUS: Record<string, string> = {
     "View details, follow the instructions, and retry.",
   "remote.error.sourceServerRunningTasks.reason":
     "View details, follow the instructions, and retry.",
+  "remote.error.sourceServerDowngradeUnconfirmed.reason":
+    "Reconnect to read the latest version of the remote device.",
+  "remote.error.sourceServerUpdateInProgress.reason":
+    "This connection was not started. Retry after the update finishes.",
   "remote.error.workspaceTaskIdentityConflict.reason":
     "View details, follow the instructions, and retry.",
   "remote.error.workspaceConfigConflict.reason":
@@ -286,8 +779,14 @@ const enUS: Record<string, string> = {
   "remote.error.bindSessionMissing.reason": "View details, follow the instructions, and retry.",
   "remote.error.workspaceDirectoryUnavailable.reason":
     "View details, follow the instructions, and retry.",
+  "remote.error.workspaceDirectoryUnresponsive.reason":
+    "If the remote device is a Mac, check the Mac for a folder access prompt. If the folder is on a network or external drive, make sure the drive is available. Then retry.",
   "remote.error.recoveryBudgetExhausted.reason":
     "View details, follow the instructions, and retry.",
+  "remote.error.sourceServerStopFailed.reason":
+    "The remote service didn't exit cleanly. Try again later, or sign in to the device to check it.",
+  "remote.error.sourceServerControlUnresponsive.reason":
+    "The remote service didn't answer the request. Sign in to the device to check it, then try again.",
   "remote.error.workspaceMigrationPlanDiverged.reason":
     "View details, follow the instructions, and retry.",
   "remote.error.workspaceSessionGenerationChanged.reason":
@@ -313,6 +812,8 @@ const enUS: Record<string, string> = {
   "remote.installSize": "Installation package size",
   "remote.runningTasksUnavailable":
     "The device did not provide a task list. Forcing the update will interrupt running tasks.",
+  "remote.runningTask.worktreeCreating": "Task starting in a new worktree",
+  "remote.runningTask.worktreeRemoving": "Worktree being deleted",
   "remote.transferTimeUnknown": "Estimating remaining time",
   "remote.transferTimeRemaining": "About {seconds} s remaining",
   "remote.phase.channel.ssh": "Connecting to SSH host",
@@ -386,6 +887,15 @@ const enUS: Record<string, string> = {
   "occupationOnboarding.suggestionsDescription":
     "Show suggestions in new conversations. Click to fill the composer.",
   "occupationOnboarding.close": "Exit onboarding",
+  "plugin.discovery.confirmTitle": "Official plugin recommendation",
+  "plugin.discovery.official": "ZCode official marketplace",
+  "plugin.discovery.workspaceEnable": "Enable this plugin in the current workspace.",
+  "plugin.discovery.userInstall":
+    "Installed plugins are saved for this user. Configuration or authorization may still be required.",
+  "plugin.discovery.responseFailed": "Could not submit your choice. Please try again.",
+  "plugin.discovery.skip": "Skip",
+  "plugin.discovery.install": "Install",
+  "plugin.discovery.enable": "Enable",
   "startup.global.silent": "Starting ZCode",
   "startup.global.upgrading": "Upgrading local data",
   "startup.global.initializing": "Initializing local data",
@@ -404,6 +914,10 @@ const enUS: Record<string, string> = {
     "ZCode will open when preparation finishes. Large histories may take longer. Please keep the app running.",
   "startup.global.diagnostic": "Diagnostic ID",
   "startup.global.copy": "Copy diagnostics",
+  "startup.global.exportLogs": "Export logs",
+  "startup.global.exportingLogs": "Exporting logs...",
+  "startup.global.exportedLogs": "Logs exported. Opened in the file manager.",
+  "startup.global.exportLogsFailed": "Failed to export logs. Please try again.",
   "startup.global.exit": "Exit",
   "startup.global.copied": "Copied",
   "startup.global.copyFailed": "Copy failed. Please note the diagnostic ID.",
@@ -505,6 +1019,9 @@ const enUS: Record<string, string> = {
   "marketingTouch.uncertain":
     "The result could not be confirmed. Check your benefits later. This action will not be retried this session to avoid duplicate submissions.",
   "marketingTouch.succeeded": "Action succeeded",
+  "workspace.context.pendingSyncChanges": "Pending sync",
+  "workspace.context.noUpstream": "No upstream branch",
+  "workspace.context.commitPush": "Commit & Push",
   "workspace.context.lastActivity": "Last active {time}",
   "bots.privateDelivery.retry": "Resend reply",
   "bots.privateDelivery.retryHint":
@@ -641,14 +1158,12 @@ const enUS: Record<string, string> = {
   "conversationShare.workflowUnavailable": "Workflow snapshot unavailable",
   "conversationShare.workflowPartial": "Some workflow data is unavailable in this snapshot",
   "conversationShare.capturedSnapshot": "Snapshot at sharing",
-  "conversationShare.readonly.history": "Reasoning",
   "conversationShare.readonly.computerUse": "Computer use",
   "conversationShare.readonly.explore": "Explore",
   "conversationShare.readonly.execute": "Execute",
   "conversationShare.readonly.changes": "Changes",
   "conversationShare.readonly.artifactPreview": "Download file",
-  "conversationShare.readonly.markerCompact": "Context compacted",
-  "conversationShare.readonly.markerModelChange": "Model switched",
+  "conversation.row.unreadable": "This message requires a newer version of ZCode",
   "conversationShare.readonly.unsupportedRows": "Some content requires a newer version of ZCode",
   "conversationShare.workflowSnapshot": "Snapshot at tool execution; does not update live",
   "conversationShare.shareTitle": "Share title",
@@ -659,6 +1174,12 @@ const enUS: Record<string, string> = {
   "conversationShare.permission.linkEditor": "Link: import & continue",
   "conversationShare.permission.linkEditorSummary": "Link: import & continue",
   "conversationShare.permission.privateSummary": "Only me",
+  "conversationShare.ttlLabel": "Expires after",
+  "conversationShare.ttl.hour": "1 hour",
+  "conversationShare.ttl.hours": "{count} hours",
+  "conversationShare.ttl.day": "1 day",
+  "conversationShare.ttl.days": "{count} days",
+  "conversationShare.error.shareRevoked": "This share was revoked. Generate a new link.",
   "conversationShare.openLink": "Open share page",
   "conversationShare.result.title": "Share created",
   "conversationShare.result.openInBrowser": "View in browser",
@@ -667,7 +1188,8 @@ const enUS: Record<string, string> = {
   "conversationShare.copyLink": "Copy link",
   "conversationShare.copySucceeded": "Share link copied",
   "conversationShare.publishSucceeded": "Share link created",
-  "conversationShare.publishSucceededWithSkips": "Share link created; {count} file(s) were skipped",
+  "conversationShare.publishSucceededWithSkips":
+    "Share link created; some content is not fully included",
   "conversationShare.copyFailed": "Could not copy share link",
   "conversationShare.error.serviceUnavailable":
     "The sharing service is temporarily unavailable. Try again later.",
@@ -695,6 +1217,8 @@ const enUS: Record<string, string> = {
   "conversationShare.error.limitExceeded":
     "The selected conversation or its files exceed the sharing limit. Select fewer conversations.",
   "conversationShare.error.rateLimited": "Too many share attempts. Wait a moment, then try again.",
+  "conversationShare.error.rateLimitedWait":
+    "Too many share attempts. Try again in {seconds} seconds.",
   "conversationShare.error.invalidContractHttp":
     "The share service returned HTTP {status}. Retry, and provide the error details if the problem persists.",
   "conversationShare.error.invalidContract":
@@ -708,7 +1232,7 @@ const enUS: Record<string, string> = {
   "conversationShare.error.invalidSelection":
     "The selected conversation changed. Reopen the share panel and select it again.",
   "conversationShare.error.invalidConversation":
-    "The selected conversation cannot be published. Review the specific issues and retry.",
+    "The selected conversation cannot be published. Deselect the most recent turns and retry. If it still fails, copy the request ID from the error details and report it.",
   "conversationShare.error.runningTurn":
     "A selected turn is still running. Deselect it and wait for it to finish before sharing.",
   "conversationShare.error.streamingRow":
@@ -811,6 +1335,32 @@ const enUS: Record<string, string> = {
     "The share service returned an unreadable response. Try again later.",
   "conversationShare.issue.unknown":
     "Sharing failed; the cause could not be determined. Retry, and provide the error details if it persists.",
+  "conversationShare.issue.unsupportedContent":
+    "Some content in turn {turnOrdinal} is in a format the share service does not support. Update ZCode, or deselect the turn and share again.",
+  "conversationShare.issue.artifactTypeRejected":
+    "{artifactDisplayName} ({artifactType}) in turn {turnOrdinal} cannot be shared. Deselect the turn and try again.",
+  "conversationShare.issue.artifactFormatMismatch":
+    "The extension of {artifactDisplayName} in turn {turnOrdinal} does not match its actual format. Fix the extension or export the file again, or deselect the turn.",
+  "conversationShare.issue.artifactDimensionsExceeded":
+    "{artifactDisplayName} in turn {turnOrdinal} is too large (max 8192 pixels per side). Resize it and try again, or deselect the turn.",
+  "conversationShare.issue.artifactCorrupted":
+    "{artifactDisplayName} in turn {turnOrdinal} is damaged or incomplete. Export it again and retry, or deselect the turn.",
+  "conversationShare.issue.artifactEncodingInvalid":
+    "{artifactDisplayName} in turn {turnOrdinal} is not UTF-8 encoded. Convert it and try again, or deselect the turn.",
+  "conversationShare.issue.artifactUploadRejected":
+    "{artifactDisplayName} in turn {turnOrdinal} cannot be uploaded. Deselect the turn and try again. If it still fails, copy the request ID from the error details and report it.",
+  "conversationShare.issue.artifactUploadMissing":
+    "{artifactDisplayName} was not fully uploaded. Try again.",
+  "conversationShare.issue.artifactUploadMissingAny":
+    "Some files were not fully uploaded. Try again.",
+  "conversationShare.issue.contentBlocksLimit":
+    "The selection contains {actual} content blocks, above the limit of {limit}. Select fewer turns.",
+  "conversationShare.issue.preparationStale":
+    "This share attempt is no longer valid. Generate the link again.",
+  "conversationShare.issue.conversationSafetyRejected":
+    "The conversation text did not pass the safety check. Select fewer turns or adjust the selection, then try again.",
+  "conversationShare.issue.artifactSafetyRejected":
+    "{artifactDisplayName} in turn {turnOrdinal} did not pass the safety check. Deselect the turn or remove the file, then try again.",
   "conversationShare.issue.details": "Error details",
   "conversationShare.issue.requestIdLabel": "Server request ID",
   "conversationShare.issue.requestId": "Server request ID: {requestId}",
@@ -819,8 +1369,11 @@ const enUS: Record<string, string> = {
   "conversationShare.issue.deselectTurn": "Deselect this turn",
   "conversationShare.issue.retryPreflight": "Check again",
   "conversationShare.issue.more": "{count} more issue(s) not shown.",
-  "conversationShare.warning.summary":
-    "Shared successfully. {count} file(s) were skipped and are not included in the link.",
+  "conversationShare.warning.banner": "Some content is not fully included in the share",
+  "conversationShare.warning.details": "View details",
+  "conversationShare.warning.popoverTitle": "Content not fully included",
+  "conversationShare.warning.groupFiles": "Files not uploaded",
+  "conversationShare.warning.groupDegraded": "Shown in simplified form",
   "conversationShare.warning.artifactSkipped":
     "Turn {turnOrdinal}: {artifactDisplayName} could not be read, so it was skipped. If it should have been shared, regenerate the file and share again.",
   "conversationShare.warning.inputAttachmentSkipped":
@@ -831,18 +1384,20 @@ const enUS: Record<string, string> = {
     "Turn {turnOrdinal}: {artifactDisplayName} ({artifactType}) is not supported and was skipped. Supported types: {allowedFormats}.",
   "conversationShare.warning.artifactChangedSkipped":
     "Turn {turnOrdinal}: {artifactDisplayName} changed before sharing and was skipped.",
+  "conversationShare.warning.toolPresentationUnavailable":
+    "Turn {turnOrdinal}: {actual} tool result(s), such as file diffs or terminal output, are shown as text only on the share page.",
+  "conversationShare.warning.toolPresentationLimit":
+    "{actual} tool result(s) exceed the share display limit ({limit} content blocks) and are shown as text only on the share page.",
   "conversationShare.partial.panelLabel": "Select conversations to share",
   "conversationShare.partial.empty": "There are no completed conversations to share",
   "conversationShare.preflight.reviewIssues": "Review share issues",
-  "conversationShare.preflight.reviewSkipped": "Files will be skipped · Details",
+  "conversationShare.preflight.reviewSkipped": "Some content will be incomplete · Details",
   "conversationShare.preflight.reviewDeferred": "Some files need checking · Details",
   "conversationShare.partial.preflightChecking": "Checking share content…",
   "conversationShare.partial.preflightUnavailable":
     "Unable to check this share. Follow the instructions below.",
   "conversationShare.partial.preflightBlocked":
     "Some content cannot be shared. Fix the issues below first.",
-  "conversationShare.partial.preflightSkipped":
-    "{count} file(s) will not be included in the share. They will be skipped if you continue.",
   "conversationShare.partial.preflightDeferred":
     "Some files cannot be checked yet. They will be verified again when publishing.",
   "conversationShare.publish.failedTitle": "Share publication failed",
@@ -852,6 +1407,8 @@ const enUS: Record<string, string> = {
   "conversationShare.publish.footerMeta": "Share {selected} conversation turn(s), {access}",
   "conversationShare.publish.failedFooter":
     "Your selection is preserved. Review the error and retry.",
+  "conversationShare.publish.failedFooterNeedsChange":
+    "Deselect the turns with issues or change the selection to generate the link again.",
   "conversationShare.partial.selectAll": "Select all",
   "conversationShare.partial.selectionCount": "{selected}/{total}",
   "conversationShare.partial.cancel": "Cancel",
@@ -904,6 +1461,7 @@ const enUS: Record<string, string> = {
   "conversationShare.import.notFound":
     "Share not found or access denied. Check the link and your account.",
   "conversationShare.import.expired": "The share expired. Ask the author to create a new one",
+  "conversationShare.import.revoked": "This share was revoked. Ask the author to share it again",
   "conversationShare.import.integrityFailed":
     "Share verification failed. Ask the author to create a new link.",
   "conversationShare.import.failed":
@@ -981,6 +1539,114 @@ const enUS: Record<string, string> = {
   "quickPick.command.myTickets": "My feedback",
   "quickPick.command.community": "Community",
   "quickPick.command.productDocs": "Product docs",
+  "quickPick.command.reloadExtensions": "Reload extensions",
+  "quickPick.command.openExtensionLogs": "Open extension logs",
+  "extensions.logs.title": "Extension logs",
+  "extensions.logs.launcherDescription": "View live logs from extensions and the extension host.",
+  "extensions.logs.sourceFilter": "Filter by source",
+  "extensions.logs.levelFilter": "Filter by level",
+  "extensions.logs.source.all": "All sources",
+  "extensions.logs.source.host": "Extension host",
+  "extensions.logs.level.all": "All levels",
+  "extensions.logs.level.warn": "Warnings and errors",
+  "extensions.logs.level.error": "Errors only",
+  "extensions.logs.autoScroll": "Auto-scroll to the end",
+  "extensions.logs.copy": "Copy logs",
+  "extensions.logs.copied": "Log lines copied: {count}",
+  "extensions.logs.copyFailed": "Copy failed: {error}",
+  "extensions.logs.clear": "Clear view",
+  "extensions.logs.loading": "Loading logs…",
+  "extensions.logs.empty": "No logs yet",
+  "extensions.logs.noMatch": "No logs match the filters",
+  "extensions.launcher.title": "Extensions",
+  "extensions.launcher.stopped": "Extensions stopped",
+  "extensions.launcher.stoppedDescription": "Stopped restarting after repeated crashes or hangs.",
+  "extensions.launcher.reload": "Reload",
+  "extensions.nav.stopped": "Stopped",
+  "extensions.nav.badge.count": "{count} unread",
+  "extensions.nav.badge.dot": "New activity",
+  "extensions.notifications.title": "{plugin}: {title}",
+  "extensions.state.failed": "Activation failed",
+  "extensions.state.invalid": "Invalid manifest",
+  "extensions.state.incompatible": "Incompatible version",
+  "extensions.state.reasonWithPath": "{path}: {reason}",
+  "extensions.mention.denied": "The plugin tool call was denied",
+  "extensions.mention.failed": "Couldn't load suggestions",
+  "extensions.view.title": "Extension view",
+  "extensions.view.loading": "Loading the extension view…",
+  "extensions.view.hostNotRunning":
+    "Extensions are not running. The view reopens when they recover.",
+  "extensions.view.unavailable": "This extension view is not available right now.",
+  "extensions.view.unsupported": "Extension views are not supported here.",
+  "extensions.view.failed": "The extension view failed to load: {reason}",
+  // Extension permissions (docs/plugins/extension-host.md 17.7). The dialog body follows the spec text.
+  "extensions.grants.needsConsent": "Needs permission",
+  "extensions.grants.grant": "Grant",
+  "extensions.grants.tier.sessions.read": "Read sessions",
+  "extensions.grants.tier.sessions.write": "Read and change sessions",
+  "extensions.grants.tier.sessions.fullAccess": "Read and change sessions, with full access",
+  "extensions.grants.tier.notifications": "Send system notifications",
+  "extensions.grants.dialog.titleRead": "Allow “{plugin}” to read sessions?",
+  "extensions.grants.dialog.titleWrite": "Allow “{plugin}” to read and change sessions?",
+  "extensions.grants.dialog.titleNotifications": "Allow “{plugin}” to send system notifications?",
+  "extensions.grants.dialog.notificationsBody":
+    "System notifications: the plugin can show system notifications while the window is in the background, with the plugin name before the title. At most 1 per minute and 20 per day. You can turn them off on the plugin details page; nothing is shown while system notifications are off in Settings.",
+  "extensions.grants.dialog.body":
+    "Extension code runs in the same process as other extensions, with no isolation between them. Any enabled extension can technically use the permissions granted here. Only enable plugins you trust.\n\nRead: the titles, status and full conversations of all sessions, including tool output. Write: create, fork, send messages to, interrupt, rename, open, archive and pin any session on this computer. If the target session runs in full access mode, a message from the plugin makes the Agent run tools directly.\n\nSessions in the plugin's project: the plugin can also approve or deny tool calls for you, answer the Agent's questions and switch the permission mode.\n\nActions started by a plugin show their source and are written to the audit log.",
+  "extensions.grants.dialog.fullAccessBody":
+    "Full access: the plugin can switch sessions in its project to full access, so the Agent reads and writes files, runs commands and uses the network without asking. Only grant this to plugins you trust.",
+  "extensions.grants.grantedToast": "Granted “{plugin}”",
+  "extensions.grants.revokedToast": "Revoked the permissions of “{plugin}”",
+  "extensions.grants.failedToast": "Couldn't update the extension permission",
+  "extensions.grants.holder": "“{plugin}” ({tiers})",
+  "extensions.grants.enable.title": "Enable “{plugin}”?",
+  "extensions.grants.enable.body":
+    "Extensions already hold session permissions: {holders}.\n\nExtension code runs in the same process as other extensions, with no isolation between them. Once “{plugin}” is enabled, its code can use these permissions too. Only enable plugins you trust.",
+  "extensions.grants.enable.bodyUnknown":
+    "The granted session permissions could not be checked.\n\nExtension code runs in the same process as other extensions, with no isolation between them. Once “{plugin}” is enabled, its code can use any permission granted to any extension. Only enable plugins you trust.",
+  "extensions.grants.enable.confirm": "Enable",
+  // Confirmation after installing from the plugin store, before activation (§17.7).
+  "extensions.activation.needsConfirmation": "Needs confirmation",
+  "extensions.activation.description": "Newly installed extension code, not running yet",
+  "extensions.activation.review": "Review",
+  "extensions.activation.dialog.title": "Activate the extension code of “{plugin}”?",
+  "extensions.activation.dialog.body":
+    "Extensions already hold session permissions: {holders}.\n\n“{plugin}” was just installed from the plugin store. It contains extension code, which is not running yet. Extension code runs in the same process as other extensions, with no isolation between them. Once activated, its code can use these permissions too. Only activate plugins you trust.\n\nIf you keep it inactive, the plugin's skills and MCP still work.",
+  "extensions.activation.dialog.bodyUnknown":
+    "The granted session permissions could not be checked.\n\n“{plugin}” was just installed from the plugin store. It contains extension code, which is not running yet. Extension code runs in the same process as other extensions, with no isolation between them. Once activated, its code can use any permission granted to any extension. Only activate plugins you trust.\n\nIf you keep it inactive, the plugin's skills and MCP still work.",
+  "extensions.activation.allow": "Activate",
+  "extensions.activation.decline": "Keep inactive",
+  "extensions.activation.allowedToast": "Activated “{plugin}”",
+  "extensions.activation.declinedToast":
+    "The extension code of “{plugin}” will not run. To activate it, disable and then enable the plugin in Settings.",
+  "extensions.activation.failedToast": "Could not update the extension",
+  "extensions.permissions.title": "Permissions",
+  "extensions.permissions.status.granted": "Granted",
+  "extensions.permissions.status.inactive": "Granted (plugin disabled)",
+  "extensions.permissions.revoke": "Revoke",
+  "extensions.permissions.note": "Any enabled extension can technically use these permissions.",
+  "extensions.permissions.recent": "Recent actions",
+  "extensions.permissions.recentEmpty": "No actions yet",
+  "extensions.permissions.recentLoading": "Loading actions…",
+  "extensions.permissions.action.grant": "Granted: {tiers}",
+  "extensions.permissions.action.revoke": "Revoked: {tiers}",
+  "extensions.permissions.action.notificationsOn": "Turned system notifications on",
+  "extensions.permissions.action.notificationsOff": "Turned system notifications off",
+  "extensions.permissions.notifications": "System notifications",
+  "extensions.permissions.notificationsNote":
+    "When system notifications are off in Settings, nothing is shown even if this is on.",
+  "extensions.permissions.action.other": "{capability}",
+  "extensions.permissions.action.createSession": "Created a session",
+  "extensions.permissions.action.forkSession": "Forked a session",
+  "extensions.permissions.action.sendToSession": "Sent a message",
+  "extensions.permissions.action.interruptSession": "Interrupted a session",
+  "extensions.permissions.action.renameSession": "Renamed a session",
+  "extensions.permissions.action.openSession": "Opened a session",
+  "extensions.permissions.action.setSessionArchived": "Changed session archiving",
+  "extensions.permissions.action.setSessionPinned": "Changed session pinning",
+  "extensions.permissions.action.resolveInteraction": "Answered an approval or a question",
+  "extensions.permissions.action.setPermissionMode": "Changed the permission mode",
+  "extensions.permissions.action.failed": "{action} (failed)",
   "quickPick.command.login": "Connect",
   "quickPick.command.logout": "Disconnect",
   "commandCenter.placeholder": "Search actions, tasks, or files",
@@ -1020,9 +1686,7 @@ const enUS: Record<string, string> = {
   "taskList.deleteAllArchivedResult": "Deleted {deleted}, skipped {skipped}, failed {failed}.",
   "taskList.deleteAllArchivedError":
     "The operation or list refresh failed. Refresh to check the remaining tasks.",
-  "confirmDialog.taskArchiveTitle": "Archive this task?",
-  "confirmDialog.taskArchiveDescription":
-    "Task “{taskTitle}” will move to the archive list and can still be restored later.",
+  "taskList.noArchivedTasks": "No archived tasks",
   "bots.title": "Bots",
   "bots.description": "Connect external chats and webhooks to ZCode bots.",
   "bots.listTitle": "Bots",
@@ -1322,6 +1986,22 @@ const enUS: Record<string, string> = {
   "bots.loadFailed": "Failed to load bots: {error}",
   "bots.saveSuccess": "Bot saved",
   "bots.saveFailed": "Failed to save bot: {error}",
+  "bots.storageRecovery.title": "Bot data needs recovery",
+  "bots.storageRecovery.description":
+    "{files} is damaged. Back it up and rebuild it to continue adding bots.",
+  "bots.storageRecovery.action": "Back up and restore",
+  "bots.storageRecovery.confirmTitle": "Back up and restore Bot data?",
+  "bots.storageRecovery.configImpact":
+    "The config file is damaged. Existing bots must be added again after recovery.",
+  "bots.storageRecovery.stateImpact":
+    "The state file is damaged. Bot configuration is kept, but current task associations, group authorizations and message cursors are reset. Start new sessions or authorize groups again.",
+  "bots.storageRecovery.backupDescription":
+    "Damaged files are backed up in their original directory first. Failed backups stop recovery. Credentials and task history are kept.",
+  "bots.storageRecovery.confirm": "Confirm recovery",
+  "bots.storageRecovery.success":
+    "Backed up and restored. You can add bots again. Backups are in the original file directory.",
+  "bots.storageRecovery.failed":
+    "Recovery did not finish. Check directory permissions and free disk space, then retry. If data changed, review recovery again.",
   "bots.testFailed": "Bot test failed: {error}",
   "bots.bindCodeCreated": "Binding code created",
   "bots.bindCodeFailed": "Failed to create binding code: {error}",
@@ -1337,9 +2017,32 @@ const enUS: Record<string, string> = {
   "welcome.loggingIn": "Logging in...",
   "welcome.loginFailed": "Login failed",
   "login.title": "Welcome to ZCode",
-  "login.description": "Connect your account to start using ZCode",
+  "login.description": "Log in to Z.AI to start using ZCode",
+  "login.copyright": "© 2026 ZCode All rights reserved.",
+  "login.agreement.prefix": "By signing in, you agree to our",
+  "login.agreement.conjunction": "and",
+  "login.agreement.terms": "Terms of Service",
+  "login.agreement.privacy": "Privacy Policy",
+  "login.singleLogin.browserButton": "Login with Browser",
+  // 切换链接使用目标区域语言，和当前界面语言相反：给目标区域用户看的入口。
+  "login.singleLogin.switchToGlobal": "Switch to Global",
+  "login.singleLogin.switchToDomestic": "切换到中国",
+  "login.singleLogin.waiting": "Waiting for browser authentication...",
   "login.oauth.activeProviderHint":
     "Current active provider: {provider}. Signing in again replaces the current identity.",
+  "login.credentialStore.title": "Credential storage needs recovery",
+  "login.credentialStore.description":
+    "The credential file is damaged. You can back it up and create an empty credential store.",
+  "login.credentialStore.restore": "Back up and reset credentials",
+  "login.credentialStore.confirm":
+    "This resets all stored credentials. You will need to sign in again and reconfigure API keys, bots, MCP services and remote access. The original file will be preserved in a verified backup. Cancel to keep the original file unchanged.",
+  "login.credentialStore.done":
+    "The original file was backed up and the empty credential store is ready. Reload to sign in again.",
+  "login.credentialStore.changed":
+    "The credential file has changed. Nothing was reset. Reload to use its current state.",
+  "login.credentialStore.failed":
+    "Recovery could not be completed or confirmed. Check the connection, available disk space and file permissions, then try again.",
+  "login.credentialStore.reload": "Reload",
   "login.oauth.loadingProviders": "Loading account providers...",
   "login.oauth.noProviders":
     "No account providers are available right now. Please try again later.",
@@ -1349,6 +2052,10 @@ const enUS: Record<string, string> = {
   "login.oauth.regionTag.zai": "Global",
   "login.oauth.regionTag.bigmodel": "CN",
   "login.oauth.waiting": "Waiting for {provider} authentication...",
+  "login.oauth.browserNotOpened": "Browser didn't open?",
+  "login.oauth.copyLoginLink": "Copy login link",
+  "login.oauth.copyLinkSuccess": "Copied. Paste and open it in your browser.",
+  "login.oauth.copyLinkFailed": "Could not copy the login link. Please try again.",
   "login.oauth.loginFailure": "Login failed, please try again",
   "login.oauth.cancel": "Cancel",
   "login.oauth.retry": "Retry login",
@@ -1413,6 +2120,7 @@ const enUS: Record<string, string> = {
   "browser.permission.allowOnce": "Allow once",
   "browser.permission.allowAlways": "Allow on this site",
   "browser.permission.blockAlways": "Block",
+  "browser.permission.denyThisTime": "Don't allow",
   "browser.permission.cancel": "Cancel",
   "browser.permission.share": "Share",
   "browser.permission.media": "camera and microphone",
@@ -1458,8 +2166,87 @@ const enUS: Record<string, string> = {
   "browser.responsive.width": "Browser viewport width",
   "browser.responsive.height": "Browser viewport height",
   "browser.responsive.zoom": "Browser preview zoom",
+  "browser.responsive.preset": "Device preset",
+  "browser.responsive.preset.phone": "Phone",
+  "browser.responsive.preset.tablet": "Tablet",
+  "browser.responsive.preset.desktop": "Desktop",
+  "browser.responsive.preset.slide": "Slide",
+  "browser.responsive.preset.custom": "Custom",
+  "browser.export.png": "Export as PNG",
+  "browser.export.pdf": "Export as PDF",
+  "browser.export.success": "Exported to {path}",
+  "browser.export.failed": "Export failed. Try again.",
   "browser.responsive.fitToWindow": "Fit to window",
   "browser.responsive.dimensionRangeError": "Enter an integer between {min} and {max}",
+  "browser.design.pluginRequired.title": "Design plugin required",
+  "browser.design.pluginRequired.description":
+    "Selecting elements requires the Design plugin to be installed and enabled. Open its plugin page to set it up.",
+  "browser.design.pluginRequired.action": "Open plugin page",
+  "browser.design.pluginCheckFailed": "Could not load the Design plugin status. Please try again.",
+  "browser.design.toolbar": "Design tools",
+  "browser.design.contextUnavailable":
+    "No composer can receive this. Open an editable conversation first.",
+  "browser.design.panel": "Adjust panel",
+  "browser.design.variant": "Version",
+  "browser.design.variant.all": "All versions",
+  "browser.design.slidePrev": "Previous slide",
+  "browser.design.slideNext": "Next slide",
+  "browser.design.inspector.title": "Adjust panel",
+  "browser.design.inspector.layout": "Layout",
+  "browser.design.inspector.empty":
+    "Click an element on the page to inspect and edit it. Shift-click to select more.",
+  "browser.design.inspector.selectedCount": "{count} selected",
+  "browser.design.inspector.close": "Close adjust panel",
+  "browser.design.inspector.width": "W",
+  "browser.design.inspector.height": "H",
+  "browser.design.edit.typography": "Text",
+  "browser.design.edit.content": "Text",
+  "browser.design.edit.fontSize": "Font size",
+  "browser.design.edit.fontWeight": "Weight",
+  "browser.design.edit.weight.300": "Light",
+  "browser.design.edit.weight.400": "Regular",
+  "browser.design.edit.weight.500": "Medium",
+  "browser.design.edit.weight.600": "Semibold",
+  "browser.design.edit.weight.700": "Bold",
+  "browser.design.edit.weight.800": "Extra bold",
+  "browser.design.edit.textAlign": "Alignment",
+  "browser.design.edit.align.left": "Align left",
+  "browser.design.edit.align.center": "Center",
+  "browser.design.edit.align.right": "Align right",
+  "browser.design.edit.color": "Text color",
+  "browser.design.edit.appearance": "Appearance",
+  "browser.design.edit.borderRadius": "Corner radius",
+  "browser.design.edit.opacity": "Opacity",
+  "browser.design.edit.fill": "Fill",
+  "browser.design.edit.background": "Background",
+  "browser.design.edit.padding": "Padding",
+  "browser.design.edit.paddingTop": "Top",
+  "browser.design.edit.paddingRight": "Right",
+  "browser.design.edit.paddingBottom": "Bottom",
+  "browser.design.edit.paddingLeft": "Left",
+  "browser.design.edit.parent": "Select parent",
+  "browser.design.edit.kind.button": "Button",
+  "browser.design.edit.kind.heading": "Heading",
+  "browser.design.edit.kind.text": "Text",
+  "browser.design.edit.kind.link": "Link",
+  "browser.design.edit.kind.image": "Image",
+  "browser.design.edit.kind.container": "Box",
+  "browser.design.edit.pageColors": "Page colors",
+  "browser.design.edit.customColor": "Custom",
+  "browser.design.variables": "Variables",
+  "browser.design.variables.empty": "This page has no adjustable variables",
+  "browser.design.source.pageUnavailable":
+    "View only here. To change it, tell the agent in the composer.",
+  "browser.design.source.notMatched":
+    "This element is generated by the page, so it's view only here. To change it, tell the agent in the composer.",
+  "browser.design.source.notFound": "This element wasn't found in the source. Nothing was written.",
+  "browser.design.source.changed":
+    "The file was just changed by someone else. Nothing was written.",
+  "browser.design.source.undoUnavailable": "The file has changed since. Undo is unavailable.",
+  "browser.design.source.writeFailed":
+    "Couldn't read or write the source file. Nothing was written.",
+  "browser.design.source.unreadable":
+    "To keep this file safe, it's view only here. To change it, tell the agent in the composer.",
   "browser.elementPicker.start": "Select page element for chat",
   "browser.elementPicker.cancel": "Cancel element selection",
   "browser.elementPickerFailed": "Failed to select page element: {message}",
@@ -1472,6 +2259,8 @@ const enUS: Record<string, string> = {
   "browser.close": "Close browser pane",
   "browser.desktopOnly": "Browser pane is available on desktop only",
   "browser.empty": "Paste or type a URL to open a page.",
+  "browser.recentVisits.title": "Recently visited",
+  "browser.recentVisits.remove": "Remove from recent visits",
   "browser.guestFailed.title": "The built-in browser failed to start",
   "browser.guestFailed.description":
     "The browser process exited before it could display the page. You can retry after checking the system environment.",
@@ -1511,11 +2300,13 @@ const enUS: Record<string, string> = {
   "sidePane.subagent": "Subagent",
   "sidePane.subagentDirectory": "Subagents",
   "sidePane.selectionChat": "Side conversation",
+  "sidePane.sites": "Sites",
   "sidePane.workflowRun": "Workflow run",
   "sidePane.workflowDirectory": "Workflow runs",
   "sidePane.workflowActor": "Workflow subagent",
   "sidePane.workflowScript": "Script steps",
   "sidePane.workflowArtifact": "Artifact",
+  "sidePane.attachmentPreview": "Attachment",
   "subagentDirectory.title": "Subagents",
   "subagentDirectory.running": "Running",
   "subagentDirectory.runningEmpty": "No running subagents",
@@ -1525,13 +2316,11 @@ const enUS: Record<string, string> = {
   "subagentDirectory.status.running": "Running",
   "subagentDirectory.status.waiting": "Waiting",
   "subagentDirectory.status.blocked": "Blocked",
+  "subagentDirectory.status.parked": "Waiting on background work",
   "subagentDirectory.status.success": "Completed",
   "subagentDirectory.status.failed": "Failed",
   "subagentDirectory.status.cancelled": "Cancelled",
   "subagentDirectory.status.lost": "Lost",
-  "chat.statusPanel.endedAgents": "Ended",
-  "chat.statusPanel.endedWorkflows": "Ended workflows",
-  "chat.statusPanel.workflowsLive": "{count} running",
   "workflowDirectory.title": "Workflow runs",
   "workflowDirectory.running": "Running",
   "workflowDirectory.runningEmpty": "No workflows are running",
@@ -1542,19 +2331,35 @@ const enUS: Record<string, string> = {
   "workflowDirectory.unavailable": "Workflow runs can't be listed for this conversation",
   "chat.selections.addToTask": "Add to chat",
   "chat.selections.askInSideChat": "Add in side chat",
+  "chat.selections.comment": "Annotate",
+  "chat.selections.commentPlaceholder":
+    "Add a comment (optional); it's sent to the model with this text",
+  "chat.selections.commentHint": "Can be left empty · Shift + ↵ for new line",
+  "chat.selections.commentSave": "Add annotation",
+  "chat.selections.commentAddTitle": "Add annotation · comment optional",
+  "chat.selections.commentEditTitle": "Edit annotation",
+  "chat.selections.commentEditHint": "Leave empty to keep only the quoted text",
+  "chat.selections.commentEditSave": "Save",
+  "chat.selections.commentDelete": "Delete annotation",
+  "chat.selections.commentAdd": "Add comment",
+  "chat.selections.commentDeleted": "Annotation deleted",
+  "chat.selections.commentUndo": "Undo",
+  "chat.selections.sentTitle": "Sent with your message",
+  "chat.selections.listHeader": "{count} annotations will be sent with your next message",
+  "chat.selections.listHint": "Numbers match the reply",
+  "chat.selections.removeAll": "Remove all annotations",
   "chat.selections.sideBlocked":
     "Resolve the side conversation request before adding another selection.",
-  "chat.selections.count": "{count} conversation selections",
-  "chat.selections.remove": "Remove conversation selection",
+  "chat.selections.count": "{count} annotations",
+  "chat.selections.remove": "Delete annotation",
   "chat.selections.type.user": "User message",
   "chat.selections.type.assistant": "Assistant message",
   "chat.selections.type.reasoning": "Reasoning",
   "chat.selections.type.tool": "Tool result",
-  "chat.selections.limit.single": "A selection can contain at most 8,000 characters.",
-  "chat.selections.limit.count": "You can attach at most 8 conversation selections.",
-  "chat.selections.limit.total":
-    "Conversation selections can contain at most 16,000 characters in total.",
+  "chat.selections.limit.single": "An annotation can quote at most 8,000 characters.",
+  "chat.selections.limit.total": "Annotations can quote at most 16,000 characters in total.",
   "sidePane.launcher.selection-side-conversation": "Continue a conversation in the side pane.",
+  "sidePane.launcher.sites": "View sites, deployments, and usage.",
   "sidePane.launcher.review": "Review code changes and diffs.",
   "sidePane.launcher.terminal": "Run commands and view output.",
   "sidePane.launcher.browser": "Browse websites and preview apps.",
@@ -1568,6 +2373,8 @@ const enUS: Record<string, string> = {
   "sidePane.openFileEmpty": "No files found.",
   "sidePane.openFile.category": "Files",
   "sidePane.openFile.emptyQuery": "Type to search files",
+  "sidePane.agentReview": "Agent changes",
+  "sidePane.repositoryReview": "Git changes",
   "sidePane.review": "Review",
   "pluginUi.loading": "Loading plugin UI...",
   "pluginUi.loadFailed": "Plugin UI failed to load.",
@@ -1575,6 +2382,7 @@ const enUS: Record<string, string> = {
   "pluginUi.pin": "Keep expanded",
   "pluginUi.unpin": "Stop keeping expanded",
   "pluginUi.openInSidePane": "Open in side pane",
+  "pluginUi.open": "Open",
   "pluginUi.openedInSidePane": "Opened in side pane",
   "genUi.copyImage": "Copy image",
   "genUi.title": "Interactive view",
@@ -1596,6 +2404,8 @@ const enUS: Record<string, string> = {
   "genUi.reset": "Reset",
   "genUi.original": "Preview original",
   "genUi.submit": "Submit design changes",
+  "conversation.fromSession": "From session {name}",
+  "conversation.fromSession.open": "Open this session",
   "genUi.from": "From interactive view {name}",
   "pluginUi.fromPlugin": "From plugin {name}",
   "pluginUi.followUp.title": "A plugin wants to send a message as you",
@@ -1779,6 +2589,32 @@ const enUS: Record<string, string> = {
   "git.loading.description": "Reading Git status and changed files for the current workspace.",
   "git.error.title": "Could not load Git changes",
   "git.error.description": "Git returned an error: {message}",
+  "git.branchComparison.truncated": "Too many changed files. Only {shown} files are shown.",
+  "git.branchComparison.truncatedHelp.title": "Why only some files are shown",
+  "git.branchComparison.truncatedHelp.body":
+    "The current branch and its upstream differ in too many files. To keep the panel responsive, Git output is not read after {limit}, so the other files are not shown.",
+  "git.branchComparison.truncatedHelp.hint":
+    "If the upstream branch is wrong, change the tracking branch and refresh. You can also run git diff --stat in a terminal to see all changes.",
+  "git.branchComparison.help.shownLabel": "Shown",
+  "git.branchComparison.help.shownOfTotal": "{shown} / {total} files",
+  "git.branchComparison.help.shownOnly": "{shown} files",
+  "git.branchComparison.help.compareLabel": "Compared",
+  "git.branchComparison.noCommonHistory.title": "Cannot compare with the upstream branch",
+  "git.branchComparison.noCommonHistory.description":
+    "The current branch has no common commit history with {upstream}.",
+  "git.branchComparison.noCommonHistory.helpTitle": "Why the comparison is not possible",
+  "git.branchComparison.noCommonHistory.helpBody":
+    '"All branch changes" needs a common commit between the current branch and its upstream. {branch} tracks {upstream}, which has no common history with {branch}. Common causes:',
+  "git.branchComparison.noCommonHistory.reasonWrongUpstream":
+    "The branch tracks the wrong upstream",
+  "git.branchComparison.noCommonHistory.reasonForcePush":
+    "The upstream was force-pushed with different history",
+  "git.branchComparison.noCommonHistory.reasonShallow":
+    "A shallow clone (--depth) does not have the common commit",
+  "git.branchComparison.noCommonHistory.helpHint":
+    "Change the tracking branch and refresh. Unstaged and staged changes are not affected.",
+  "git.help.open": "Show details",
+  "git.branchComparison.truncatedShort": "Diff too large",
   "git.empty.gitUnavailableTitle": "Git is not available in this environment",
   "git.empty.gitUnavailableDescription":
     "Install Git first, or make sure the current runtime environment can execute the git command.",
@@ -1996,7 +2832,11 @@ const enUS: Record<string, string> = {
   "codeViewer.pptx.exportPdfFailed": "Failed to export PDF",
   "codeViewer.empty": "File is empty",
   "codeViewer.fileTooLarge":
-    "This file exceeds the 256 KB preview limit. Open it in another editor to view the full contents.",
+    "This file exceeds the 512 KB preview limit. Open it in another editor to view the full contents.",
+  "codeViewer.partialPreview": "Showing first 512 KB",
+  "codeViewer.partialPreviewHint":
+    "This file is large, so only the first 512 KB is shown. Use Open to view the full contents.",
+  "codeViewer.partialPreviewBanner": "File exceeds the preview limit. Open it with another tool.",
   "codeViewer.viewCode": "View code",
   "codeViewer.viewDiff": "View diff",
   "codeViewer.openSourcePreview": "Source preview",
@@ -2063,7 +2903,7 @@ const enUS: Record<string, string> = {
     "The presentation has changed. Slide {pageNumber} was opened, but its content may differ.",
   "chat.pptxElements.previewScopeUnavailable":
     "This presentation reference is not available in the current workspace.",
-  "chat.webElements.many": "{count} web elements",
+  "chat.webElements.many": "{count} selected",
   "chat.webElements.remove": "Remove web element context",
   "appHeader.openInFinder": "Open in Finder",
   "appHeader.openInFileExplorer": "Open in File Explorer",
@@ -2071,7 +2911,19 @@ const enUS: Record<string, string> = {
   "appHeader.openInFileManagerFailed": "Could not open in the system file manager",
   "appHeader.openInEditor": "Open in {editor}",
   "appHeader.selectOpenApp": "Choose app",
+  "appHeader.editorName.explorer": "File Explorer",
   "appHeader.copyPath": "Copy path",
+  "fileActions.saved": "Saved",
+  "fileActions.downloadStarted": "Download started",
+  "fileActions.saveAs": "Save as…",
+  "fileActions.saveAsUnavailable": "Saving files is unavailable here",
+  "fileActions.saveAsFailed":
+    "Could not save this file. Check the source connection and try again.",
+  "fileActions.saveAsTooLarge": "Files larger than 50 MiB cannot be saved here.",
+  "fileActions.moreOpenWith": "More apps",
+  "fileActions.scrollMoreApps": "Scroll to see more apps",
+  "fileActions.openInApplication": "Open in {application}",
+  "fileActions.defaultApp": "Default",
   "fileActions.copyAbsolutePath": "Copy absolute path",
   "fileActions.copyRelativePath": "Copy relative path",
   "appHeader.copyTaskPath": "Copy task path",
@@ -2096,6 +2948,10 @@ const enUS: Record<string, string> = {
   "workspaceHeader.help.productRequestDraft": "I would like to suggest: ",
   "workspaceHeader.help.community": "User community",
   "workspaceHeader.help.docs": "Product docs",
+  "workspaceHeader.help.copyDeviceMid": "Copy device MID",
+  "workspaceHeader.help.deviceMidCopied": "Device MID copied",
+  "workspaceHeader.help.deviceMidCopyFailed":
+    "Could not copy device MID. Check clipboard access and try again.",
   "titleBar.menu.file": "File",
   "titleBar.menu.view": "View",
   "titleBar.menu.help": "Help",
@@ -2157,7 +3013,14 @@ const enUS: Record<string, string> = {
   "updateDialog.downloadingAction": "Downloading",
   "updateDialog.downloadProgress": "Download progress",
   "updateDialog.restartToUpdate": "Restart to update",
+  "updateDialog.verifyingInstaller": "Verifying the installer…",
+  "updateDialog.installerVerificationUnavailable": "Cannot verify the installer right now.",
+  "updateDialog.installerSignatureInvalid":
+    "The installer’s digital signature is invalid. Installation was blocked.",
+  "updateDialog.retryVerification": "Retry verification",
+  "updateDialog.keepCurrentVersion": "Keep current version",
   "updateDialog.skipVersion": "Skip this version",
+  "updateDialog.backgroundDownload": "Download in background",
   "updateDialog.later": "Later",
   "update.toast.upToDate": "You're on the latest version (v{version})",
   "update.toast.available": "New version v{version} is available",
@@ -2190,6 +3053,8 @@ const enUS: Record<string, string> = {
     "The page error was caught, so the app does not need to fall back to a blank screen. Try again first, and refresh the app if the issue keeps happening.",
   "appError.retry": "Try again",
   "appError.reload": "Reload app",
+  "appError.restart": "Restart app",
+  "appError.restartHint": "Restarting closes all app windows. Unsaved changes may be lost.",
   "appError.hint": "Diagnostic details have been recorded to help investigation.",
   "appError.details": "View component stack",
   "appError.unknown": "Unknown error",
@@ -2212,6 +3077,7 @@ const enUS: Record<string, string> = {
   "taskList.codexConnectivityUnavailable":
     "Warmup could not reach {host}. Starting a conversation may fail until the network is available.",
   "workspaceSidebar.workspaces": "Tasks",
+  "workspaceSidebar.addProject": "Add project",
   "workspaceSidebar.archivedTasks": "Archived",
   "workspaceSidebar.taskViewOptions": "Filter and sort",
   "workspaceSidebar.organize": "View",
@@ -2258,6 +3124,9 @@ const enUS: Record<string, string> = {
     "remote device is incompatible with this ZCode Desktop version and must be upgraded.",
   "remote.error.sourceServerRunningTasks":
     "remote device still has running tasks. Wait for them to finish or confirm a forced update.",
+  "remote.error.sourceServerDowngradeUnconfirmed":
+    "The remote device was updated to a newer version. This operation did not downgrade it.",
+  "remote.error.sourceServerUpdateInProgress": "The remote device is updating its remote service",
   "remote.error.workspaceTaskIdentityConflict":
     "This remote directory contains task identity conflicts that cannot be merged automatically.",
   "remote.error.workspaceConfigConflict":
@@ -2267,8 +3136,12 @@ const enUS: Record<string, string> = {
     "The remote workspace session is no longer available. Reconnect and try again.",
   "remote.error.workspaceDirectoryUnavailable":
     "The remote project directory is missing, is not a folder, or cannot be accessed. Check the directory and permissions, then try again.",
+  "remote.error.workspaceDirectoryUnresponsive":
+    "The remote device did not respond for 30 seconds while reading the project folder",
   "remote.error.recoveryBudgetExhausted":
     "Automatic recovery stopped after {attempt}/{limit} attempts. Reconnect manually to try again.",
+  "remote.error.sourceServerStopFailed": "The remote service didn't stop",
+  "remote.error.sourceServerControlUnresponsive": "The remote service isn't responding",
   "remote.error.workspaceMigrationPlanDiverged":
     "A new workspace identity appeared while migration was paused. Review the migration report before retrying.",
   "remote.error.workspaceSessionGenerationChanged":
@@ -2283,6 +3156,7 @@ const enUS: Record<string, string> = {
   "remote.error.installFailed": "Remote installation failed",
   "remote.error.spaceInsufficient": "Not enough space on remote device",
   "remote.error.permissionDenied": "Remote write permission denied",
+  "remote.error.platformUnsupported": "This device's system is not supported",
   "remote.error.connectionCanceled": "Connection canceled",
   "remote.error.unknown": "Connection failed",
   "settings.source.recentLog": "View recent logs",
@@ -2420,6 +3294,8 @@ const enUS: Record<string, string> = {
   "remote.phase.identify": "Identify device",
   "remote.phase.deploy": "Install ZCode Server",
   "remote.phase.handshake": "Start and check compatibility",
+  "remote.phase.workspace": "Open project folder",
+  "remote.phaseSub.workspaceReading": "Reading {path}",
   "remote.progress.step": "Step {current}/{total}",
   "remote.progress.elapsedSeconds": "{seconds}s elapsed",
   "remote.progress.elapsedMinutesSeconds": "{minutes}m {seconds}s elapsed",
@@ -2552,6 +3428,7 @@ const enUS: Record<string, string> = {
   "webRemoteControl.refreshQr.success": "Remote control QR refreshed",
   "webRemoteControl.refreshQr.failed": "Could not refresh remote control QR: {error}",
   "webRemoteControl.stop": "Stop",
+  "webRemoteControl.pullMobileLogs": "Pull mobile logs",
   "webRemoteControl.switchWorkspace": "Switch workspace",
   "webRemoteControl.expandNavigation": "Expand tasks and workspaces",
   "webRemoteControl.collapseNavigation": "Collapse tasks and workspaces",
@@ -2595,7 +3472,7 @@ const enUS: Record<string, string> = {
   "remote.connectingConfirmTitle": "Stop the current connection?",
   "remote.sourceServerInstallTitle": "ZCode Server installation required",
   "remote.sourceServerInstallDescription":
-    "ZCode will upload the matching release, install it under ~/.zcode/server, and start the background daemon. Existing legacy remote files will be preserved.",
+    "ZCode will upload the matching release, install it under ~/.zcode/server, and start the remote service. Existing legacy remote files will be preserved.",
   "remote.sourceServerInstallConfirm": "Install and continue",
   "remote.installTarget": "Target account",
   "remote.installVersion": "Install version",
@@ -2641,13 +3518,30 @@ const enUS: Record<string, string> = {
     "Connection changes take effect the next time you connect. Existing projects and tasks are unchanged.",
   "settings.source.deviceName": "Device name",
   "settings.source.removeSourceServer": "Remove device",
+  "settings.source.restartRemoteService": "Restart remote service",
+  "settings.source.restartRemoteServiceTitle": "Restart the remote service?",
+  "settings.source.reinstallRemoteService": "Reinstall remote service",
+  "settings.source.reinstallRemoteServiceHint":
+    "Uses this computer's version. Projects and tasks are kept.",
+  "settings.source.reinstallRemoteServiceTitle": "Reinstall the remote service?",
+  "settings.source.reinstallRemoteServiceDescription":
+    "ZCode Server {version} will be reinstalled on {source}. Damaged program files are replaced. Projects, tasks, settings, and sign-in information are kept.",
+  "settings.source.reinstallRemoteServiceConfirm": "Reinstall",
+  "settings.source.stopRemoteService": "Stop remote service",
+  "settings.source.stopRemoteServiceTitle": "Stop the remote service?",
+  "settings.source.remoteServiceInterruptionDescription":
+    "This interrupts all running tasks on this device. They won't resume automatically.",
+  "settings.source.remoteServiceRunningTasksUnavailable": "The device didn't provide a task list.",
+  "settings.source.remoteServiceNoRunningTasks": "No tasks are running on this device right now.",
+  "settings.source.remoteServiceOtherClientsNotice":
+    "If ZCode on another computer is connected to this device, it may start the remote service again.",
+  "settings.source.stopRemoteServiceStartupReconnectNotice":
+    "“Reconnect automatically at startup” is on, so the remote service will start again the next time you open ZCode.",
+  "settings.source.remoteServiceUpdateRequired": "Available after updating the remote service",
   "settings.source.removeOpenProjects": "These open projects will be disconnected:\n{projects}",
   "settings.source.noOpenProjects": "This device has no open projects.",
   "settings.source.disconnectHint": "Remote tasks will continue running after you disconnect.",
-  "settings.machine.local": "This computer",
-  "settings.machine.remote": "{name} (remote)",
   "settings.machine.unknownRemote": "Remote device",
-  "settings.machine.scope": "{scope} · {machine}",
   "settings.source.connectionName": "Connection name",
   "settings.source.connectionAddress": "Address",
   "settings.source.connectionNameHint": "Used only to distinguish this connection in ZCode.",
@@ -2656,6 +3550,14 @@ const enUS: Record<string, string> = {
     "This connection is no longer available. Refresh and try again.",
   "settings.source.error.recent-project-unresolved":
     "The original project cannot be identified. Select a project from the sidebar.",
+  "settings.source.error.credentials-required":
+    "Couldn't get the SSH credentials automatically. Connect to this device once first.",
+  "settings.source.error.source-server-stop-failed":
+    "The remote service didn't stop. Try again later, or sign in to the device to check it.",
+  "settings.source.error.source-server-control-unresponsive":
+    "The remote service isn't responding. Sign in to the device to check it, then try again.",
+  "settings.source.error.source-server-operation-in-progress":
+    "Another operation is in progress on this device. Try again later.",
   "settings.source.connectionNameRequired": "Connection name is required.",
   "settings.source.keepSavedSecret": "Leave blank to keep the saved credential",
   "settings.source.otherSavedConnections": "Other saved connections",
@@ -2664,6 +3566,8 @@ const enUS: Record<string, string> = {
   "settings.source.lastConnected": "Last success {time}",
   "settings.source.lastConnectError": "Last failure: {error}",
   "settings.source.devicesHeading": "Devices",
+  "settings.source.searchPlaceholder": "Search devices, addresses, or projects",
+  "settings.source.searchEmpty": "No devices match “{query}”",
   "settings.source.recentProjects": "Recent projects",
   "settings.source.showAllProjects": "Show all ({count})",
   "settings.source.showLessProjects": "Show less",
@@ -2709,7 +3613,10 @@ const enUS: Record<string, string> = {
   "settings.source.removeSourceServerTitle": "Remove this device?",
   "settings.source.removeSourceServerDescription":
     "This removes all local connections, credentials, and project records. Remote services and data are not affected.",
-  "settings.source.connectionPreferences": "Connection preferences",
+  "settings.source.preferences": "Preferences",
+  "settings.source.hideProjectDeviceNames": "Hide device names in project rows",
+  "settings.source.hideProjectDeviceNamesDescription":
+    "Hide remote device names in task list project rows. Hover to view them.",
   "settings.source.startupAutoReconnect": "Reconnect automatically at startup",
   "settings.source.startupAutoReconnectDescription":
     "Reconnects devices seen online in the last 7 days at startup. Changes take effect on the next startup.",
@@ -2740,6 +3647,14 @@ const enUS: Record<string, string> = {
   "sourceServer.updateCompletedToast": "{source} was updated and reconnected.",
   "sourceServer.updateFailedToast":
     "{source} could not be updated. Review the log under Remote devices and try again.",
+  "sourceServer.reinstallCompletedToast": "{source} was reinstalled and reconnected.",
+  "sourceServer.reinstallFailedToast":
+    "{source} could not be reinstalled. Review the log under Remote devices and try again.",
+  "sourceServer.stopCompletedToast": "Stopped the remote service on {source}.",
+  "sourceServer.stopFailedToast": "Couldn't stop the remote service on {source}. View details.",
+  "sourceServer.restartCompletedToast": "Restarted the remote service on {source} and reconnected.",
+  "sourceServer.restartFailedToast":
+    "Couldn't restart the remote service on {source}. View details.",
   "sourceServer.controllerUpdateAvailableToast":
     "ZCode has an update for {source}\nDesktop {current} → {available}; update ZCode to match this Source.",
   "settings.source.forceUpdate": "Force update",
@@ -2871,17 +3786,29 @@ const enUS: Record<string, string> = {
     "An input submitted before the CLI restarted did not reach the conversation. Confirm whether to send it again.",
   "chat.pendingCommand.resend": "Send again",
   "chat.pendingCommand.dismiss": "Later",
-  // Soft gate (D4): persistent banner when workspace hooks are pending review
+  "chat.runtimeExit.outOfMemory":
+    "The background runtime exited unexpectedly because the system ran out of memory. Another program may be using a lot of memory. Running tasks and subagents were interrupted.",
+  "chat.runtimeExit.generic":
+    "The background runtime exited unexpectedly. Running tasks and subagents were interrupted.",
+  "chat.runtimeExit.dismiss": "Dismiss",
+  // 软门禁（D4）：工作区 Hook 待审核时 composer 图标与浮层
+  "chat.workspaceHookPending.label": "Workspace hooks pending review",
   "chat.workspaceHookPending.message":
     "{count} workspace hook(s) pending review; disabled for this session",
   "chat.workspaceHookPending.review": "Review",
   "chat.workspaceHookPending.dismiss": "Dismiss",
+  "chat.workspaceMcpPending.label": "Workspace MCP servers awaiting trust",
+  "chat.workspaceMcpPending.message":
+    "{count} workspace MCP server(s) await trust. Trust changes apply to new or restarted chats; you can continue chatting.",
+  "chat.workspaceMcpPending.review": "Review",
+  "chat.workspaceMcpPending.dismiss": "Dismiss",
 
   // Task list
   "taskList.title": "Task list",
   "taskList.newThread": "New task",
   "taskList.forkedUntitled": "New task",
   "taskList.noTasks": "No tasks yet",
+  "taskList.noUnreadTasks": "No unread tasks",
   "taskList.loading": "Loading tasks...",
   "taskList.remoteConnectionUnknown": "Remote connection unavailable",
   "taskList.showMore": "Show more",
@@ -2892,10 +3819,22 @@ const enUS: Record<string, string> = {
   "taskList.rename": "Rename task",
   "taskList.archive": "Archive task",
   "taskList.archiveFailed": "Could not archive task",
+  "taskList.archiveBlockedWhileRunning": "Stop the task before archiving it",
   "taskList.unarchive": "Unarchive task",
   "taskList.renamePlaceholder": "Task name",
   "taskList.renameFailed": "Could not rename task",
   "taskList.pinFailed": "Could not update pinned state",
+  "taskList.restartUnsupported":
+    "This Agent version does not support restarting tasks. Update it first.",
+  "taskList.recoverWorkspace": "Restart Agent process",
+  "taskList.recoverWorkspaceDescription":
+    "Task resources could not be safely released. Continuing stops every task sharing this Agent process, including tasks in other workspaces. Conversation history is kept.",
+  "taskList.restart": "Restart task",
+  "taskList.restarting": "Restarting task…",
+  "taskList.restartFailed": "Restart failed. Check the task status and try again.",
+  // 命令说明沿用 CLI 英文目录；任务菜单名称仍按界面语言展示。
+  "chat.slash.app.reload.description":
+    "Reload the task runtime, preserving history and stopping current execution.",
   "taskList.markAsUnread": "Mark as unread",
   "chat.toolCall.agent.openInSidePane": "Open in side pane",
   "v4Pane.renamePlaceholder": "Rename session…",
@@ -2945,6 +3884,8 @@ const enUS: Record<string, string> = {
   "chat.changeSummary.review": "Review",
   "chat.changeSummary.openInEditor": "Open in editor",
   "chat.changeSummary.rewind": "Undo",
+  "chat.changeSummary.rewindLocked":
+    "The session is running or has a pending request. You can undo after it finishes.",
   "chat.changeSummary.reapply": "Reapply",
   "chat.changeSummary.reverted": "Undone",
   "chat.changeSummary.rewindDialog.title": "Undo file changes",
@@ -2969,15 +3910,15 @@ const enUS: Record<string, string> = {
   "chat.changeSummary.rewindDialog.reason.fileReadFailed": "current file unreadable",
   "chat.changeSummary.rewindDialog.reason.unsupportedCheckpoint":
     "old checkpoint cannot be safely restored",
-  "chat.edit.resetConversationAndFiles": "Reset chat + files",
-  "chat.edit.resetConversationAndFiles.tooltip": "Reset with files",
+  "chat.edit.resetConversationAndFiles": "Also reset files",
+  "chat.edit.resetConversationAndFiles.tooltip": "Revert this turn’s file changes when sending",
   "chat.edit.resetConversationAndFiles.available":
     "Restore this turn's files, reset the conversation, and send",
   "chat.edit.resetConversationAndFiles.noFiles": "This turn has no reversible file changes",
   "chat.edit.resetConversationAndFiles.reverted": "This turn's file changes are already undone",
   "chat.edit.resetConversationAndFiles.running": "Wait for the current work to stop",
   "chat.edit.resetConversationAndFiles.unavailable":
-    "File reset is unavailable while compacting or an interaction is pending",
+    "The session is running or has a pending request. You can undo after it finishes.",
   "chat.edit.workspaceConflict.title": "Files could not be safely reset",
   "chat.edit.workspaceConflict.description":
     "No conversation history was changed. Review the conflicting or ignored files, then reset only the conversation or cancel.",
@@ -2993,12 +3934,14 @@ const enUS: Record<string, string> = {
   "chat.previewCards.video": "Video",
   "chat.previewCards.audio": "Audio",
   "chat.previewCards.openExternal": "Open in browser",
+  "chat.message.link.openInZCode": "Open in ZCode",
   "chat.previewCards.previewInSidePane": "Preview",
-  "chat.previewCards.openDefaultApp": "Open",
+  "chat.previewCards.openDefaultApp": "Open with default app",
   "chat.previewCards.openWith": "Open with",
   "chat.previewCards.copyLink": "Copy link",
   "chat.previewCards.openFileFailed": "Could not open this file",
   "chat.previewCards.noOpenApps": "No apps found",
+  "chat.previewCards.openCard": "Open {title}",
   "chat.turnNavigator.label": "Conversation query map",
   "chat.turnNavigator.jumpToQuery": "Jump to query {index}",
   "chat.turnNavigator.emptyAssistant": "No assistant text yet",
@@ -3095,6 +4038,7 @@ const enUS: Record<string, string> = {
   "settings.shortcuts.command.switchTheme": "Toggle Light/Dark Theme",
   "settings.shortcuts.command.toggleSidePane": "Toggle Side Pane",
   "settings.shortcuts.command.toggleSidePaneFullView": "Enter or Exit Full View",
+  "settings.shortcuts.command.toggleVoiceInput": "Start or Stop Voice Input",
   "settings.shortcuts.command.toggleTerminal": "Toggle Terminal",
   "settings.shortcuts.command.previousConversation": "Previous Task",
   "settings.shortcuts.command.nextConversation": "Next Task",
@@ -3116,9 +4060,13 @@ const enUS: Record<string, string> = {
   "settings.appearance.codeTitle": "Code settings",
   "settings.appearance.codeDescription":
     "Choose code themes, font size, and display options independently from the interface font size.",
+  "settings.fontSmoothing": "Font smoothing",
+  "settings.fontSmoothingDescription":
+    "Use grayscale smoothing. Text may look thinner; results vary by display.",
   "settings.uiFontSize": "UI font size",
   "settings.uiFontSizeDescription":
     "Adjust interface text without changing icons or layout dimensions.",
+  "settings.agentBehavior.title": "Behavior and tools",
   "settings.systemTitle": "General",
   "settings.systemDescription": "These preferences affect the current window experience.",
   "settings.locale": "Language",
@@ -3132,7 +4080,7 @@ const enUS: Record<string, string> = {
   "settings.terminalFontFamilyPlaceholder": "Leave blank to inherit, e.g. MesloLGS NF, monospace",
   "settings.integratedTerminalShell": "Integrated terminal shell",
   "settings.integratedTerminalShellDescription":
-    "Applies to new sessions only. On Windows, Bash uses this shell; Auto tries Git Bash, then cmd.exe.",
+    "Used in new sessions and sessions restored after an app restart. Active sessions keep their current shell. On Windows, Bash uses this shell; Auto tries Git Bash, then cmd.exe.",
   "settings.integratedTerminalShell.auto": "Auto",
   "settings.toolSearch": "Tool search",
   "settings.toolSearchDescription":
@@ -3145,11 +4093,40 @@ const enUS: Record<string, string> = {
   "settings.nativeSearchEnhancements": "Enhanced Find and Grep",
   "settings.nativeSearchEnhancementsDescription":
     "Use enhanced Find and Grep in new sessions and sessions restored after an app restart. Active sessions keep their current setting; Find remains unchanged on Windows.",
+  "settings.totalTokensReminder": "Token budget reminder",
+  "settings.totalTokensReminderDescription":
+    "Give the model a fixed token budget and the amount left each turn, in new sessions and sessions restored after an app restart. It is only a reminder and does not limit usage. Active sessions keep their current setting.",
+  "settings.agentAlwaysBackground": "Always run subagents in the background",
+  "settings.agentAlwaysBackgroundDescription":
+    "Subagents always start in the background and their results arrive in a later turn, so you can keep working while they run. Turn this off to let the model choose: subagents then run in the foreground unless it asks for the background. Applies to new sessions and sessions restored after an app restart; active sessions keep their current setting.",
+  "settings.replyLanguage": "Reply language",
+  "settings.replyLanguageDescription":
+    "The agent replies in this language. Leave empty to follow the conversation language.",
+  "settings.replyLanguagePlaceholder": "For example: English, 简体中文, 日本語",
+  "settings.replyLanguageSaveError": "Could not save the reply language",
+  "settings.replyLanguageLocalOnly":
+    "The reply language can only be set on the local desktop. Open Settings → Behavior and tools in the desktop app.",
   "settings.memory": "Memory",
+  "settings.personalization.title": "Personalization",
+  "settings.personalization.description":
+    "Add custom instructions to personalize Agent responses. Instructions apply to future conversations of the local Agent; remote devices need separate configuration.",
+  "settings.personalization.placeholder": "Add custom instructions...",
+  "settings.personalization.editorLabel": "Custom instructions editor",
+  "settings.personalization.saved": "Saved; effective for new conversations",
+  "settings.personalization.saveFailed": "Failed to save. Check the logs",
+  "settings.personalization.loadFailed": "Failed to load custom instructions. Check the logs",
+  "settings.personalization.localOnly":
+    "Custom instructions can only be edited on the local desktop. Open Settings → Personalization in the desktop app.",
+  "settings.personalization.unsaved": "Unsaved changes",
+  "settings.personalization.sizeCount": "{used} / {limit}",
+  "settings.personalization.sizeOverLimit":
+    "Content exceeds the 100 KB limit the Agent reads; anything beyond it is ignored. Trim before saving.",
   "settings.memory.workspaceMemory": "Workspace Memory",
   "settings.memoryDescription":
     "Save and reuse long-term context in workspaces. Applies to new sessions and may increase model requests and token costs.",
   "settings.memory.viewer.disabled": "Enable Workspace Memory to view saved memories.",
+  "settings.memory.viewer.remoteUnavailable":
+    "Memory details for remote devices are not available yet.",
   "settings.memory.viewer.localOnly":
     "Memory details are available only in the local desktop app. Open Memory settings there to view them.",
   "settings.memory.viewer.title": "Saved workspace memories",
@@ -3191,7 +4168,7 @@ const enUS: Record<string, string> = {
   "settings.memory.viewer.noSelection": "Select a memory file to preview it.",
   "settings.httpProxy": "HTTP Proxy",
   "settings.httpProxyDescription":
-    "Route model, MCP, command-tool, and app renderer egress traffic through this proxy; system environment variables are not read. Leave blank and that traffic connects directly, while the embedded browser follows your system proxy settings. Restart the app to take effect.",
+    'Route model, MCP, command-tool, extension, and app renderer egress traffic through this proxy; system environment variables are not read. Leave blank and that traffic connects directly, while the embedded browser follows your system proxy settings. Restart the app to take effect; for extensions you can also run "Reload extensions" from the command center.',
   "settings.httpProxyPlaceholder":
     "Blank means the embedded browser follows the system proxy, e.g. http://127.0.0.1:7890",
   "settings.httpProxyNoProxy": "No proxy",
@@ -3200,7 +4177,7 @@ const enUS: Record<string, string> = {
   "settings.httpProxyNoProxyPlaceholder": "e.g. localhost,127.0.0.1,::1,.example.com,*.corp.com",
   "settings.httpProxyCaCertPath": "Custom certificate",
   "settings.httpProxyCaCertPathDescription":
-    "Optional. Set a PEM root certificate path to inject it as NODE_EXTRA_CA_CERTS for models, MCP, and command tools, and to trust it in renderer certificate verification. Restart the app to take effect.",
+    "Optional. Set a PEM root certificate path to inject it as NODE_EXTRA_CA_CERTS for models, MCP, command tools, and extensions, and to trust it in renderer certificate verification. Restart the app to take effect.",
   "settings.httpProxyCaCertPathPlaceholder": "e.g. /Users/name/certs/root-ca.pem",
   "settings.httpProxySavedHint": "Network proxy settings saved. Restart the app to take effect.",
   "settings.desktopChromiumHardwareAcceleration": "Chrome hardware acceleration",
@@ -3220,6 +4197,9 @@ const enUS: Record<string, string> = {
   "settings.notificationSound": "Notification sound",
   "settings.notificationSoundDescription":
     "When notifications are enabled, you can mute the task notification sound separately.",
+  "settings.mobilePush": "Mobile push notifications",
+  "settings.mobilePushDescription":
+    "When a task completes, fails, or needs your confirmation, a notification is sent to the mobile app signed in to this account.",
   "notification.taskWithTitle": "Task: {title}",
   "notification.taskWaiting": "Task waiting for your confirmation",
   "notification.completed": "Task completed",
@@ -3246,20 +4226,15 @@ const enUS: Record<string, string> = {
     "Show full reasoning inside the message stream. When off, the first reasoning item in each turn remains visible.",
   "settings.messageStreamShowTodos": "Show todos",
   "settings.messageStreamShowTodosDescription": "Show Todo tool cards inside the message stream. ",
-  "settings.toolGroupingExplore": "Group exploration tools",
-  "settings.toolGroupingExploreDescription":
-    "Group consecutive reads and searches into an Explore section.",
-  "settings.toolGroupingTerminal": "Group terminal commands",
-  "settings.toolGroupingTerminalDescription":
-    "Group consecutive non-read-only shell commands into a Terminal section.",
-  "settings.toolGroupingChanges": "Group file changes",
-  "settings.toolGroupingChangesDescription":
-    "Group consecutive Write, Edit, and ApplyPatch calls into a Changes section.",
   "settings.zcodeInteractionBehavior": "Interaction behavior",
   "settings.zcodeInteractionBehaviorDescription":
     "While ZCode is running, add follow-up actions to the queue or guide them to run after the next tool call.",
   "settings.zcodeInteractionBehavior.option.queue": "Queue",
   "settings.zcodeInteractionBehavior.option.guide": "Guide",
+  "settings.pluginAutoRecommendation": "Automatic plugin recommendations",
+  "settings.pluginAutoRecommendationDescription":
+    "Let the agent find and recommend plugins in conversations. When off, you can still install plugins in Settings. Applies from your next message. Installation requires confirmation.",
+  "settings.pluginAutoRecommendationSaveError": "Could not save. Try again.",
   "settings.askUserQuestionAutoResolution": "Automatically continue questions",
   "settings.askUserQuestionAutoResolutionDescription":
     "When enabled, Agent questions automatically continue after 5 minutes without an answer. When disabled, current and future questions wait for your response.",
@@ -3300,6 +4275,12 @@ const enUS: Record<string, string> = {
   "settings.dataBaseDirSave": "Save",
   "settings.dataBaseDirCopying": "Copying data, please do not close the app...",
   "settings.dataBaseDirCopyFailed": "Data copy failed. Path was not changed.",
+  "settings.dataBaseDirMigrationCorrupt":
+    "The database failed its integrity check. The path and original files were not changed.",
+  "settings.dataBaseDirMigrationSymlink":
+    "The source data directory contains a symbolic link. The path was not changed. Replace the links you want to migrate with actual files or folders, then try again.",
+  "settings.dataBaseDirMigrationUnverified":
+    "The migration could not be verified. The path was not changed. Keep the original files and try again after checking them, or choose another folder.",
   "settings.dataBaseDirForbiddenInstallDir":
     "The data directory cannot be the ZCode installation folder on Windows. Choose a folder outside the app install location.",
   "settings.dataBaseDirRestartRequired": "Data saved. Please restart the app to take effect.",
@@ -3434,11 +4415,16 @@ const enUS: Record<string, string> = {
   "resourceManager.storage.confirmDescription.backups":
     "These copies allow recovery if an upgrade or migration goes wrong; deleting them cannot be undone.",
   "settings.browser.title": "Browser Use",
-  "settings.browser.control.title": "Enable built-in browser control",
+  "settings.browser.control.title": "Enable browser control",
   "settings.browser.control.description":
-    "Enable the official Browser Use plugin so new sessions can access and control web pages in the built-in browser.",
+    "Enable the official Browser Use plugin so new sessions can access and control web pages through a browser.",
   "settings.browser.control.enabledToast": "Built-in browser control enabled",
   "settings.browser.control.disabledToast": "Built-in browser control disabled",
+  "settings.browser.open.section": "Opening files",
+  "settings.browser.htmlClickOpensBrowser": "Open HTML files in the built-in browser on click",
+  "settings.browser.htmlClickOpensBrowserDescription":
+    "When on, clicking a local .html file in the file tree opens it in the built-in browser. When off, it opens the source preview. Open in the context menu always opens the source preview.",
+  "settings.browser.htmlClickOpensBrowserSaveError": "Couldn't save the setting. Try again.",
   "settings.browser.security.section": "Security",
   "settings.embeddedBrowserAllowInsecureCertificates": "Ignore certificate errors",
   "settings.embeddedBrowserAllowInsecureCertificatesDescription":
@@ -3447,6 +4433,30 @@ const enUS: Record<string, string> = {
     "Certificate setting saved. Restart the app to take effect.",
   "settings.browser.data.section": "Browser data",
   "settings.browser.desktopOnly": "Browser data can only be managed in the ZCode desktop app.",
+  "settings.browser.otherBrowser.defaultBrowser": "Default browser",
+  "settings.browser.otherBrowser.defaultBrowserDescription":
+    "Choose the built-in browser or an external browser, such as Google Chrome.",
+  "settings.browser.otherBrowser.option.iab": "Built-in browser",
+  "settings.browser.otherBrowser.option.chrome": "Google Chrome",
+  "settings.browser.otherBrowser.option.edge": "Microsoft Edge",
+  "settings.browser.otherBrowser.saveError": "Couldn't save the default browser setting.",
+  "settings.browser.otherBrowser.control.chrome": "Control my Google Chrome",
+  "settings.browser.otherBrowser.control.edge": "Control my Microsoft Edge",
+  "settings.browser.otherBrowser.connected": "Connected",
+  "settings.browser.otherBrowser.notInstalled":
+    "Extension not detected. Install the ZCode Browser Bridge extension in {browser}.",
+  "settings.browser.otherBrowser.steps.chrome":
+    'To install: open {url} in your browser, turn on "Developer mode" in the top-right corner, then click "Load unpacked" in the top-left corner and select the folder below.',
+  "settings.browser.otherBrowser.steps.edge":
+    'To install: open {url} in your browser, turn on "Developer mode" at the bottom of the left sidebar, then click "Load Unpacked" under "Developer options" at the top of the page and select the folder below.',
+  "settings.browser.otherBrowser.extensionsPageCopied":
+    "Copied. Paste it into your browser to open it.",
+  "settings.browser.otherBrowser.extensionsPageFailed":
+    "Couldn't open the extensions page. Type {url} in your browser's address bar.",
+  "settings.browser.otherBrowser.openFolder": "Open extension folder",
+  "settings.browser.otherBrowser.openFailed": "Couldn't open the extension folder.",
+  "settings.browser.otherBrowser.unavailable":
+    "The connection port is busy. Close extra ZCode windows or instances and restart ZCode.",
   "settings.browser.import.title": "Import Chrome sign-in state",
   "settings.browser.import.description":
     "Bring your Chrome sign-in state into the built-in browser once, so the AI can open sites you are already signed in to and work more smoothly.",
@@ -3493,18 +4503,18 @@ const enUS: Record<string, string> = {
     "Imported {cookies} cookies, but some LocalStorage data was not imported. Closing Chrome before retrying may improve the result.",
   "settings.browser.clearCache.title": "Clear built-in browser cache",
   "settings.browser.clearCache.description":
-    "Clear HTTP cache, Cache Storage, and service workers while keeping cookies and local site data.",
+    "Clear HTTP cache, Cache Storage, and service workers while keeping cookies, local site data, and recent visits.",
   "settings.browser.clearCache.action": "Clear cache",
   "settings.browser.clearCache.success": "Built-in browser cache cleared",
   "settings.browser.clearAll.title": "Clear all browser data",
   "settings.browser.clearAll.description":
-    "Delete cookies, site data, and cache from the built-in browser. This cannot be undone.",
+    "Delete cookies, site data, cache, and recent visits from the built-in browser. This cannot be undone.",
   "settings.browser.clearAll.action": "Clear all",
   "settings.browser.clearAll.success": "All built-in browser data cleared",
   "settings.browser.clear.failed": "Failed to clear built-in browser data.",
   "settings.browser.clearAll.confirmTitle": "Clear all built-in browser data?",
   "settings.browser.clearAll.confirmDescription":
-    "This signs you out of sites in the built-in browser and deletes cookies, site data, and cache. This cannot be undone.",
+    "This signs you out of sites in the built-in browser and deletes cookies, site data, cache, and recent visits. This cannot be undone.",
   "settings.browser.clearAll.confirmAction": "Clear data",
   "settings.lightTheme": "Light code theme",
   "settings.lightThemeDescription":
@@ -3529,6 +4539,16 @@ const enUS: Record<string, string> = {
   "settings.previewBadge.dark": "Dark",
   "settings.modelProviderTitle": "Model settings",
   "settings.mcpTitle": "MCP Servers",
+  "settings.mcp.trust.action": "Trust",
+  "settings.mcp.trust.revoke": "Revoke trust",
+  "settings.mcp.trust.title": "Trust workspace MCP: {name}",
+  "settings.mcp.trust.revokeTitle": "Revoke workspace MCP trust: {name}",
+  "settings.mcp.trust.description":
+    "Connections may run code or send data. Trust does not enable MCP. Existing chats keep their authorization. Changes apply to new or restarted chats.",
+  "settings.mcp.trust.pending": "Current declaration awaits trust",
+  "settings.mcp.trust.trusted": "Current declaration trusted",
+  "settings.mcp.trust.failed":
+    "The declaration changed or trust is unavailable. Refresh and try again.",
   "settings.mcp.description": "Manage MCP server configurations used by ZCode Agent.",
   "settings.mcp.create.open": "Add MCP server",
   "settings.mcp.import.open": "Import MCP servers from external agents",
@@ -3538,60 +4558,9 @@ const enUS: Record<string, string> = {
   "settings.mcp.searchPlaceholder": "Search MCP servers…",
   "settings.mcp.group.local": "Configured MCP servers",
   "settings.mcp.group.plugin": "Plugin MCP servers",
-  "settings.remoteSync.open": "Sync",
-  "settings.remoteSync.preflighting": "Checking remote write access...",
-  "settings.remoteSync.preflightTimeout":
-    "Remote write check timed out after {seconds}s. Check the remote connection and try again.",
-  "settings.remoteSync.preflightFailed": "Remote target is not writable: {path}. {error}",
   "settings.mcp.remoteSync.open": "Sync MCP",
-  "settings.mcp.remoteSync.title": "Sync MCP servers to remote target",
-  "settings.mcp.remoteSync.warningTitle": "MCP data and environment availability",
-  "settings.mcp.remoteSync.warningDescription":
-    "Sync copies local user MCP server configuration to the remote host. HTTP MCP URLs are copied, and filesystem MCP paths are rewritten for the selected remote workspace, but not all dependent data and system environment capabilities can be guaranteed. If an MCP server is unavailable because of the remote environment, permissions, or missing dependencies, install it or add the dependencies on the remote server.",
-  "settings.mcp.remoteSync.target": "Target: {target}",
-  "settings.mcp.remoteSync.loading": "Loading local MCP servers...",
-  "settings.mcp.remoteSync.empty": "No local user MCP servers found.",
-  "settings.mcp.remoteSync.filteredEmpty":
-    "All local user MCP servers already exist on the remote host.",
-  "settings.mcp.remoteSync.showExisting": "Show existing remote MCP servers",
-  "settings.mcp.remoteSync.selectAll": "Select all",
-  "settings.mcp.remoteSync.start": "Sync selected",
-  "settings.mcp.remoteSync.syncing": "Syncing MCP servers...",
-  "settings.mcp.remoteSync.existing": "Already exists on remote",
-  "settings.mcp.remoteSync.synced": "Synced",
-  "settings.mcp.remoteSync.skipped": "Skipped",
-  "settings.mcp.remoteSync.failed": "Failed",
-  "settings.mcp.remoteSync.resultEmpty": "No MCP sync results were returned.",
-  "settings.mcp.remoteSync.selectionCount": "{selected}/{total} selected",
-  "settings.mcp.remoteSync.noSelection": "Select at least one missing MCP server.",
   "settings.plugins.remoteContext": "Current remote workspace: {target}",
   "settings.plugins.remoteSync.open": "Sync Plugin",
-  "settings.plugins.remoteSync.title": "Sync Plugins to remote target",
-  "settings.plugins.remoteSync.warningTitle": "Remote execution reminder",
-  "settings.plugins.remoteSync.warningDescription":
-    "Synced plugins can load or run Skills, Commands, Hooks, and MCP servers in the remote environment. Marketplace plugins are reinstalled on the remote target and require remote access to their marketplace source.",
-  "settings.plugins.remoteSync.target": "Target: {target}",
-  "settings.plugins.remoteSync.loading": "Loading local Plugins...",
-  "settings.plugins.remoteSync.empty": "No local plugins available for remote sync.",
-  "settings.plugins.remoteSync.filteredEmpty":
-    "All local plugins already exist on the remote host.",
-  "settings.plugins.remoteSync.showExisting": "Show existing remote plugins",
-  "settings.plugins.remoteSync.selectAll": "Select all",
-  "settings.plugins.remoteSync.start": "Sync selected",
-  "settings.plugins.remoteSync.syncing": "Syncing plugins...",
-  "settings.plugins.remoteSync.queued": "Queued",
-  "settings.plugins.remoteSync.existing": "Already exists on remote",
-  "settings.plugins.remoteSync.synced": "Synced",
-  "settings.plugins.remoteSync.skipped": "Skipped",
-  "settings.plugins.remoteSync.failed": "Failed",
-  "settings.plugins.remoteSync.stopped": "Stopped",
-  "settings.plugins.remoteSync.stop": "Stop sync",
-  "settings.plugins.remoteSync.logTooltip": "Sync log",
-  "settings.plugins.remoteSync.optionsSummary":
-    "Options: {syncable} will be attempted; {manual} require manual setup on remote",
-  "settings.plugins.remoteSync.resultEmpty": "No plugin sync results were returned.",
-  "settings.plugins.remoteSync.selectionCount": "{selected}/{total} selected",
-  "settings.plugins.remoteSync.noSelection": "Select at least one missing plugin.",
   "settings.mcp.remoteContext": "Current remote workspace: {target}",
   "settings.mcp.plugin.active": "Built-in",
   "settings.mcp.plugin.activeDescription":
@@ -3604,9 +4573,6 @@ const enUS: Record<string, string> = {
   "settings.mcp.plugin.disconnected": "Disconnected",
   "settings.mcp.plugin.disconnectedDescription":
     "This plugin MCP server is loaded but not currently connected.",
-  "settings.mcp.host.active": "Host built-in",
-  "settings.mcp.host.activeDescription":
-    "ZCode provides this MCP server for the {pluginName} plugin. Its runtime identity is managed by the host.",
   "settings.mcp.plugin.disabled": "Plugin disabled",
   "settings.mcp.plugin.disabledDescription":
     "This MCP server is built into a plugin. Enable the plugin to load it.",
@@ -3660,6 +4626,46 @@ const enUS: Record<string, string> = {
   "settings.mcp.failure.status_unavailable":
     "Unable to retrieve MCP status. Refresh or restart the Agent.",
   "settings.mcp.failure.connection_failed": "Failed to connect to the MCP server. Try again later.",
+  "settings.mcp.failureAdvice.config_invalid":
+    "Check the MCP command, arguments, server address, and environment variables. Correct the configuration, then refresh the status.",
+  "settings.mcp.failureAdvice.runtime_unavailable":
+    "On the device running this MCP, install or configure its required runtime and make sure ZCode can find the startup command.",
+  "settings.mcp.failureAdvice.process_start_failed":
+    "On the device running this MCP, check the startup command, working directory, script paths, and execute permissions. Install Python dependencies from the plugin’s requirements file (such as requirements.txt), using the interpreter or virtual environment of that command. For Node MCPs, check Node.js and package dependencies. Refresh after fixing the environment.",
+  "settings.mcp.failureAdvice.network_unreachable":
+    "Check that the device running MCP can reach the server address. Review proxy, VPN, firewall, and port settings.",
+  "settings.mcp.failureAdvice.connection_timeout":
+    "Confirm the server is running, check the network and proxy, and review server logs. If startup is slow, check the configured connection timeout.",
+  "settings.mcp.failureAdvice.protocol_negotiation_failed":
+    "Check the MCP versions supported by the server. For an older server, try Legacy mode in its configuration. Make sure ordinary logs are not written to protocol output.",
+  "settings.mcp.failureAdvice.tool_list_failed":
+    "Review server logs and confirm tools/list returns a valid MCP tool list, then refresh the status.",
+  "settings.mcp.failureAdvice.unexpected_disconnect":
+    "Review the error below and server logs. Check whether the process exited, a dependency is missing, or the connection was interrupted, then refresh the status.",
+  "settings.mcp.failureAdvice.oauth_authorization_failed":
+    "Open this MCP server’s authorization link again. Complete browser authorization, then return to ZCode and refresh the status.",
+  "settings.mcp.failureAdvice.official_origin_untrusted":
+    "Check that the plugin and server address come from trusted configuration. Do not disable security checks or enter login credentials for an unknown address.",
+  "settings.mcp.failureAdvice.not_authenticated":
+    "Sign in to ZCode, then refresh the MCP status. If the account still appears signed in, sign in again and retry.",
+  "settings.mcp.failureAdvice.coding_plan_required":
+    "In model settings, check the account’s Coding Plan and selected team or project. Refresh after confirming access is active.",
+  "settings.mcp.failureAdvice.server_not_found":
+    "Check the server address, path, and plugin version. If the address comes from a plugin, check for updates or contact the plugin provider.",
+  "settings.mcp.failureAdvice.server_unavailable":
+    "Refresh the status later. If the problem continues, share the error below and its request ID, if present, with the service provider.",
+  "settings.mcp.failureAdvice.rate_limited":
+    "Pause repeated retries. Refresh after the rate limit clears and check the account’s request limits.",
+  "settings.mcp.failureAdvice.server_internal_error":
+    "Try again later. If the problem continues, share the error below and its request ID, if present, with the service provider.",
+  "settings.mcp.failureAdvice.protocol_error":
+    "Check the client and server MCP versions and review protocol errors in server logs. Update the plugin or server if needed.",
+  "settings.mcp.failureAdvice.status_unavailable":
+    "Refresh the status. If it remains unavailable, restart the Agent and check logs on the corresponding device.",
+  "settings.mcp.failureAdvice.connection_failed":
+    "Use the error below to check that the server is running and the configuration and network are correct. Correct the issue, then refresh the status.",
+  "settings.mcp.failure.adviceTitle": "Suggested steps",
+  "settings.mcp.failure.errorDetails": "Error details",
   "settings.mcp.failure.technicalDetails": "Details",
   "settings.mcp.deleteConfirmTitle": 'Delete MCP server "{name}"?',
   "settings.mcp.deleteConfirmDescription":
@@ -3673,6 +4679,10 @@ const enUS: Record<string, string> = {
   "settings.mcp.form.editDescription":
     "Modify the current MCP configuration, then save to return to the list.",
   "settings.mcp.form.jsonParseError": "JSON parsing failed",
+  "settings.mcp.form.jsonMultipleServers": "JSON mode can only edit one MCP server at a time",
+  "settings.mcp.form.jsonInvalidServerConfig":
+    "The JSON isn't a valid MCP server configuration object",
+  "settings.mcp.form.jsonMissingServerName": "JSON mode requires a server name",
   "settings.mcp.form.envOptional": "Environment variables (optional)",
   "settings.mcp.form.headersOptional": "Headers (optional)",
   "settings.mcp.form.mode.form": "Form",
@@ -3687,6 +4697,8 @@ const enUS: Record<string, string> = {
   "settings.mcp.form.protocolVersion.auto": "Auto (recommended)",
   "settings.mcp.form.protocolVersion.legacy": "Legacy compatibility",
   "settings.mcp.form.protocolVersion.modern": "v2",
+  "settings.mcp.form.shareProcess": "Share process across sessions in this project",
+  "settings.mcp.form.shareProcessHint": "Stateful servers may share state between sessions",
   "settings.mcp.form.type.stdio": "stdio (local command)",
   "settings.mcp.form.type.sse": "SSE (Server-Sent Events)",
   "settings.mcp.form.command": "Command",
@@ -3722,20 +4734,23 @@ const enUS: Record<string, string> = {
   "settings.mcpServers.import.resultList": "MCP server results",
   "settings.mcpServers.import.resultEmpty": "No MCP server results were returned.",
   "settings.mcpServers.import.finish": "Done",
+  "settings.scope.deviceOffline":
+    "{device} is offline. Its configuration cannot be read or changed until it reconnects.",
+  "settings.scope.deviceConnecting": "Connecting to {device}…",
+  "settings.scope.localDevice": "This computer",
   "settings.scope.label": "Scope",
   "settings.scope.user": "User",
   "settings.scope.workspace": "Workspace",
   "settings.scope.default": "Default",
-  "settings.plugins.scope.inheritedUser": "Inherits User default",
-  "settings.plugins.scope.userDefault": "User default",
-  "settings.plugins.scope.workspaceOverride": "Workspace override",
+  "settings.scope.projects": "Projects",
+  "settings.scope.searchProjects": "Search projects",
+  "settings.scope.noMatchingProjects": "No matching projects",
   "settings.plugins.scope.restoreUserDefault": "Restore User default",
   "settings.plugins.scope.restored": "Restored {plugin} to User default",
   "settings.plugins.scope.workspaceHint":
     "Changes here affect only this workspace and override the User default.",
   "settings.plugins.toggle.enable": "Enable {plugin}",
   "settings.plugins.toggle.disable": "Disable {plugin}",
-  "settings.plugins.toggle.pending": "Updating {plugin}...",
   "settings.plugins.toggle.enabled": "Enabled {plugin}",
   "settings.plugins.toggle.disabled": "Disabled {plugin}",
   "settings.plugins.toggle.workspaceEnabled":
@@ -3796,6 +4811,8 @@ const enUS: Record<string, string> = {
   "settings.modelProvider.apiFormat.short.anthropicMessages": "Anthropic",
   "settings.modelProvider.apiFormat.title.chatCompletions": "Chat completions",
   "settings.modelProvider.apiFormat.title.responses": "Responses",
+  "settings.modelProvider.apiFormat.title.googleInteractions": "Google Interactions",
+  "settings.modelProvider.apiFormat.title.googleGenerateContent": "Google generateContent",
   "settings.modelProvider.apiFormat.title.anthropicMessages": "Anthropic messages",
   "settings.modelProvider.anthropicEndpoint": "Anthropic endpoint",
   "settings.modelProvider.anthropicEndpointPlaceholder": "e.g. https://api.anthropic.com",
@@ -4066,7 +5083,7 @@ const enUS: Record<string, string> = {
   "settings.modelProvider.codingPlan.paymentTimeout":
     "Payment is still pending. Recheck your Coding Plan status after the payment page finishes.",
   "settings.modelProvider.codingPlan.zaiOverseasPaymentRequired":
-    "Z.ai overseas plans must be paid through PayPal or the official Z.ai payment page, not the Alipay signing flow.",
+    "Z.ai global plans must be paid through PayPal or the official Z.ai payment page, not the Alipay signing flow.",
   "settings.modelProvider.codingPlan.paypalSetupRequired":
     "Authorize PayPal before continuing the payment.",
   "settings.modelProvider.codingPlan.paypalApproveUrlMissing":
@@ -4213,7 +5230,7 @@ const enUS: Record<string, string> = {
   "settings.modelProvider.codingPlan.enterprise.pendingOrderContinue": "Continue payment",
   "settings.modelProvider.codingPlan.enterprise.pendingOrderProductMissing":
     "The plan for this unpaid order was not found. Refresh plans and try again.",
-  "settings.modelProvider.codingPlan.overseasPayment.title": "{product} overseas payment",
+  "settings.modelProvider.codingPlan.overseasPayment.title": "{product} global payment",
   "settings.modelProvider.codingPlan.overseasPayment.description":
     "Amount due: {price}. Choose PayPal or continue on the official Z.ai payment page.",
   "settings.modelProvider.codingPlan.overseasPayment.paypal": "PayPal",
@@ -4516,6 +5533,9 @@ const enUS: Record<string, string> = {
   "codingPlan.quotaReset.dialog.expiresIn": "Expires in {time}",
   "codingPlan.quotaReset.dialog.expiresInSoonest": "Soonest expires in {time}",
   "codingPlan.quotaReset.dialog.itemCount": "×{count}",
+  "codingPlan.quotaReset.dialog.back": "Back",
+  "codingPlan.quotaReset.dialog.confirmHint":
+    "This uses 1 reset (expires {date}) and can't be undone.",
   "codingPlan.quotaReset.opportunity": "{count} reset available",
   "codingPlan.quotaReset.expiresIn": "Expires in {time}",
   "codingPlan.quotaReset.contextReminder.available": "{count} reset available",
@@ -4524,6 +5544,11 @@ const enUS: Record<string, string> = {
   "codingPlan.quotaReset.reset": "Reset",
   "codingPlan.quotaReset.resetAria": "Reset 5-hour quota",
   "codingPlan.quotaReset.resetAriaWeek": "Reset weekly quota",
+  "codingPlan.quotaReset.confirm": "Reset",
+  "codingPlan.quotaReset.confirmTitle": "Reset your 5-hour quota?",
+  "codingPlan.quotaReset.confirmTitleWeek": "Reset this week's quota?",
+  "codingPlan.quotaReset.confirmAria": "Confirm 5-hour quota reset",
+  "codingPlan.quotaReset.confirmAriaWeek": "Confirm weekly quota reset",
   "codingPlan.quotaReset.success": "Reset successful",
   "codingPlan.quotaReset.failed": "Reset failed. Please try again.",
   "codingPlan.quotaReset.processing": "Resetting 5-hour quota…",
@@ -4835,35 +5860,6 @@ const enUS: Record<string, string> = {
     "The skills list has been refreshed. Existing same-name skills were kept.",
   "settings.skills.import.finish": "Done",
   "settings.skills.remoteSync.open": "Sync Skill",
-  "settings.skills.remoteSync.title": "Sync Skills to remote target",
-  "settings.skills.remoteSync.warningTitle": "Skill data and environment availability",
-  "settings.skills.remoteSync.warningDescription":
-    "Sync migrates local user-level Skills to the remote host, but not all dependent data and system environment capabilities can be guaranteed. If a Skill is unavailable because of the remote environment, permissions, or missing dependencies, install it or add the dependencies on the remote server.",
-  "settings.skills.remoteSync.target": "Target: {target}",
-  "settings.skills.remoteSync.loading": "Loading local Skills...",
-  "settings.skills.remoteSync.empty": "No local user skills found.",
-  "settings.skills.remoteSync.filteredEmpty":
-    'Only Skills that already exist on the remote are available. Enable "Show existing remote skills" to view them.',
-  "settings.skills.remoteSync.showExisting": "Show existing remote skills",
-  "settings.skills.remoteSync.selectAll": "Select all",
-  "settings.skills.remoteSync.clearAll": "Clear all",
-  "settings.skills.remoteSync.start": "Sync selected",
-  "settings.skills.remoteSync.syncing": "Syncing skills...",
-  "settings.skills.remoteSync.existing": "Already exists on remote",
-  "settings.skills.remoteSync.expandDescription": "Show more",
-  "settings.skills.remoteSync.collapseDescription": "Show less",
-  "settings.skills.remoteSync.synced": "Synced",
-  "settings.skills.remoteSync.skipped": "Skipped",
-  "settings.skills.remoteSync.failed": "Failed",
-  "settings.skills.remoteSync.complete": "Skill sync complete.",
-  "settings.skills.remoteSync.selectionCount": "{selected}/{total} selected",
-  "settings.skills.remoteSync.noSelection": "Select at least one missing skill.",
-  "settings.skills.remoteSync.sizeLimit.selectedContent":
-    "Sync failed: the selected Skills contain about {actualSize} of content, exceeding the {maxSize} per-sync limit. Deselect some Skills and try again. Nothing was written to the remote host.",
-  "settings.skills.remoteSync.sizeLimit.archive":
-    "Sync failed: the generated sync archive is about {actualSize}, exceeding the {maxSize} per-sync limit. Deselect some Skills and try again. Nothing was written to the remote host.",
-  "settings.skills.remoteSync.sizeLimit.extractedContent":
-    "Sync failed: the extracted Skill content is about {actualSize}, exceeding the {maxSize} remote limit. Deselect some Skills and try again.",
   "settings.skills.userScopeDesktopOnly":
     "User-level skills are available on desktop only in this phase.",
   "settings.skills.detail.description": "Description",
@@ -4969,7 +5965,8 @@ const enUS: Record<string, string> = {
   "settings.subagents.form.systemPrompt.label": "System prompt",
   "settings.subagents.form.systemPrompt.placeholder": "Describe this subagent's role and rules...",
   "settings.subagents.form.validation.nameLength": "Length must be between {min} and {max}",
-  "settings.subagents.form.validation.nameCharacters": "Only letters, numbers, and hyphens allowed",
+  "settings.subagents.form.validation.nameCharacters":
+    "Only English letters, digits, and hyphens (-) are allowed; no spaces, underscores, or other characters",
   "settings.subagents.form.validation.descriptionRequired": "Description is required",
   "settings.subagents.form.validation.promptRequired": "System prompt is required",
   "settings.subagents.form.validation.modelUnavailable": "Select an available model before saving",
@@ -4977,6 +5974,10 @@ const enUS: Record<string, string> = {
     "Select a reasoning effort supported by this model",
   "settings.subagents.reasoningUnavailable": "Reasoning effort unavailable",
   "settings.subagents.model.inherit": "Inherit",
+  "settings.subagents.model.defaultBuiltIn": "Default",
+  "settings.subagents.model.defaultBuiltIn.tooltip":
+    "Uses GLM-5.3-Flash when the session runs GLM-5.4 / GLM-5.3 on Coding Plan; otherwise follows the main model",
+  "settings.subagents.model.followMain": "Follow main model",
   "settings.subagents.model.defaultMain": "Inherit default",
   "settings.subagents.model.select": "Select model",
   "settings.subagents.model.main": "Main",
@@ -5004,6 +6005,11 @@ const enUS: Record<string, string> = {
   "settings.plugin.tab.mcps": "MCP",
   "settings.plugin.tab.skills": "Skills",
   "settings.plugin.tab.commands": "Commands",
+  "settings.search.title": "Search settings",
+  "settings.search.description": "Find a setting and jump to it",
+  "settings.search.results": "Search results",
+  "settings.search.empty": "No matching settings",
+  "settings.search.section": "Settings section",
   "settings.search.clear": "Clear search",
   "settings.plugin.plugins.installed": "Installed",
   "settings.plugin.plugins.builtIn": "Built-in",
@@ -5016,7 +6022,6 @@ const enUS: Record<string, string> = {
   "settings.plugin.plugins.emptyInstalledTitle": "No plugins installed",
   "settings.plugin.plugins.emptyInstalledDescription":
     "Discover and install plugins to add MCPs, skills, and more.",
-  "settings.plugin.plugins.browse": "Browse plugins",
   "settings.plugin.mcp.emptyInstalledTitle": "No MCP servers installed",
   "settings.plugin.mcp.emptyInstalledDescription":
     "Add a server manually or import an existing configuration.",
@@ -5059,12 +6064,13 @@ const enUS: Record<string, string> = {
     "Open this plugin in an available session of the current project.",
   "settings.plugins.store.ui.unavailable":
     "No plugin UI is available in this project. Check whether the plugin is enabled.",
+  "settings.plugins.store.ui.disabledInWorkspace":
+    "This plugin is disabled in this project. Enable it for this project in Manage plugins, then open it.",
   "settings.plugins.store.ui.chooseSurface": "Choose a plugin interface",
   "settings.plugins.store.ui.preview": "Enlarge preview",
   "settings.plugins.store.ui.capability":
     "Provides interactive interfaces that open in the side pane.",
   "settings.plugins.store.ui.title": "App plugins",
-  "settings.plugins.store.browseAll": "Browse all plugins",
   "settings.plugins.store.segment.public": "Public",
   "settings.plugins.store.segment.personal": "Personal",
   "settings.plugins.store.featured": "Featured",
@@ -5079,6 +6085,16 @@ const enUS: Record<string, string> = {
   "settings.plugins.store.viewMoreFew": "See {names}",
   "settings.plugins.store.showLess": "Show less",
   "settings.plugins.store.install": "Install",
+  "settings.plugins.store.extension.requiresUpdate": "Requires newer ZCode",
+  "settings.plugins.store.extension.incompatibleHint":
+    "This plugin needs a newer version of ZCode. Update ZCode, then install it.",
+  "settings.plugins.store.extension.title": "Includes resident code",
+  "settings.plugins.store.extension.description":
+    "When enabled, the plugin's extension code keeps running inside ZCode.",
+  "settings.plugins.store.extension.grantsTitle": "Requested permissions",
+  "settings.plugins.store.extension.noGrants": "No permissions requested",
+  "settings.plugins.store.extension.consentNote":
+    "For information only. After you install, the plugin can use these permissions only after you grant them in the permission dialog.",
   "settings.plugins.store.paidPlanBadge": "Coding Plan",
   "settings.plugins.store.requiresPaidPlan": "This plugin works better with a Coding Plan",
   "settings.plugins.store.tryNow": "Try now",
@@ -5132,6 +6148,10 @@ const enUS: Record<string, string> = {
   "settings.plugins.marketplaces.dropHint": "Drag a file or folder here, or choose a directory.",
   "settings.plugins.marketplaces.validate": "Validate marketplace",
   "settings.plugins.marketplaces.add": "Add marketplace",
+  "settings.plugins.marketplaces.riskWarning":
+    "Unofficial plugin marketplaces may contain malicious plugins that can harm your device. Verify the source and take precautions before adding.",
+  "settings.plugins.marketplaces.riskAcknowledgement":
+    "I understand the risks, have verified the source, and have taken precautions.",
   "settings.plugins.marketplaces.update": "Update marketplace",
   "settings.plugins.marketplaces.remove": "Remove marketplace",
   "settings.plugins.marketplaces.empty": "No marketplaces added",
@@ -5165,7 +6185,20 @@ const enUS: Record<string, string> = {
   "settings.plugins.checkForUpdates": "Check for updates",
   "settings.plugins.checkForUpdates.found": "Found {count} plugin update(s) available",
   "settings.plugins.checkForUpdates.none": "All installed plugins are up to date",
+  "settings.plugins.updateAll": "Update all ({count})",
+  "settings.plugins.updateAll.done": "Updated {count} plugin(s)",
+  "settings.plugins.updateAll.partial": "Updated {succeeded}, failed {failed}: {plugins}",
+  "settings.plugins.updateAll.aborted":
+    "Update all stopped because the plugin scope changed; updated {count} plugin(s)",
   "settings.plugins.list.updateAvailable": "Update",
+  "settings.plugins.workspaceTrust.pending": "Pending trust",
+  "settings.plugins.workspaceTrust.pendingHint":
+    "This plugin comes from the project configuration and does not load until you trust it. After that, new sessions run its hooks, MCP servers, skills, commands, and agents.",
+  "settings.plugins.workspaceTrust.trust": "Trust",
+  "settings.plugins.workspaceTrust.trusted": "Trusted {plugin}. It loads in new sessions.",
+  "settings.plugins.workspaceTrust.changed":
+    "The declarations of {plugin} changed. Review them and trust it again.",
+  "settings.plugins.workspaceTrust.failed": "Could not trust {plugin}",
   "settings.plugins.list.versionChanged": "Changed",
   "settings.plugins.restore": "Restore",
   "settings.plugins.restorableBuiltins.title": "Restore built-in plugins",
@@ -5356,7 +6389,12 @@ const enUS: Record<string, string> = {
   "settings.hooks.review.trust": "Trust",
   "settings.hooks.review.notice":
     "Hooks can run outside of the sandbox so we ask you to review any recently installed or modified hooks",
+  "settings.hooks.review.worktreeNotice":
+    "Trust applies to the source repository {path} and its worktrees",
   "settings.hooks.review.unavailable": "This connection cannot trust this Hook.",
+  "settings.hooks.review.scriptUnavailable": "Script missing or unreadable",
+  "settings.hooks.review.scriptUnbound":
+    "Trust covers only this command, not the scripts it runs. If a script changes, you won't be asked to trust it again. Call the workspace script directly by its relative path to bind its content (on Windows, use the process type).",
   "settings.hooks.review.reason.review_superseded": "Review was updated — please confirm again",
   "settings.hooks.review.reason.snapshot_mismatch": "Hook configuration changed — review required",
   "settings.hooks.review.reason.bundle_changed": "Hook configuration changed — review required",
@@ -5497,15 +6535,7 @@ const enUS: Record<string, string> = {
   "settingsSync.discovery.categoryCount": "Categories found: {count}",
   "settingsSync.discovery.error": "Scan failed: {error}",
   "settingsSync.discovery.continue": "Continue",
-  "onboarding.dialog.title": "Welcome to ZCode",
-  "onboarding.dialog.description": "Choose how to start your first session.",
   "onboarding.wizard.label": "Migration guide",
-  "onboarding.welcome.eyebrow": "First run setup",
-  "onboarding.welcome.title": "Welcome to ZCode",
-  "onboarding.welcome.start": "Start ZCode",
-  "onboarding.welcome.migrate": "Migration Guide",
-  "onboarding.welcome.helper":
-    "Import existing tool settings now, or skip and continue later from Settings.",
   "onboarding.step.session": "Sessions",
   "onboarding.step.skillsImport": "Skills",
   "onboarding.step.mcpImport": "MCP servers",
@@ -5563,6 +6593,8 @@ const enUS: Record<string, string> = {
   "onboarding.migration.confirmCloseConfirm": "Close anyway",
   "onboarding.finish.done": "Migration complete",
   "onboarding.finish.ready": "Review what was imported before you continue.",
+  "onboarding.finish.workspaceRequired":
+    "{count} items need a project and were not imported. Open a project, then migrate them again.",
   "onboarding.finish.currentWorkspace": "Migrating sessions from {workspace}",
   "onboarding.finish.currentAgentsFile": "Migrating AGENTS.md",
   "onboarding.finish.currentSettings": "Importing agent settings",
@@ -5656,7 +6688,7 @@ const enUS: Record<string, string> = {
   "chat.message.forking": "Forking...",
   "chat.message.fork.unavailable": "Fork after task finishes",
   "chat.message.fork.unsupported": "The current agent does not support forking yet",
-  "chat.message.fork.failed": "Could not fork session: {error}",
+  "chat.message.fork.failed": "Could not fork session. Please try again later.",
   "chat.message.fork.derivedFrom": "Forked from conversation",
   "chat.message.fork.derivedFromMissing": "Forked from an older conversation (tracking info lost)",
   "chat.message.fork.parentMissing": "Source conversation no longer exists",
@@ -5692,6 +6724,7 @@ const enUS: Record<string, string> = {
   "chat.message.toolSnapshot.retry": "Load failed, retry",
   "chat.message.time.yesterday": "Yesterday {time}",
   "chat.message.retry": "Retry",
+  "chat.loading.working": "Working",
   "chat.history.workingFor": "Working for {duration}",
   "chat.history.workedFor": "Worked for {duration}",
   "chat.history.worked": "Worked",
@@ -5724,9 +6757,39 @@ const enUS: Record<string, string> = {
   "chat.queue.sendNow": "Steer",
   "chat.queue.runNow": "Run now",
   "chat.queue.edit": "Edit",
-  "chat.queue.editDraftConflict":
-    "Send or clear the current draft before editing a queued message.",
-  "chat.queue.editRestoreFailed": "Couldn't return the queued message to the composer. Try again.",
+  "chat.composerEdit.editingUserQuery": "Editing your last message",
+  "chat.composerEdit.editingQueueItem": "Editing a queued message",
+  "chat.composerEdit.invalid.notLatest":
+    "This is no longer the last message. Sending will create a new message.",
+  "chat.composerEdit.invalid.queueItemRemoved":
+    "The queued message is no longer in the queue. Sending will create a new message.",
+  "chat.composerEdit.invalid.editLockLost":
+    "Editing was released from another device. Sending will create a new message.",
+  "chat.composerEdit.inComposerHint": "Editing below",
+  "chat.composerEdit.busy": "Wait for the current send or upload to finish before editing.",
+  "chat.composerEdit.switchTitle": "Discard current edits?",
+  "chat.composerEdit.switchDescription":
+    "Switching to another message discards your current edits.",
+  "chat.composerEdit.switchConfirm": "Discard and switch",
+  "chat.composerEdit.lockFailed.reserved": "This message is being sent and can't be edited.",
+  "chat.composerEdit.lockFailed.locked":
+    "This message is being edited in another window or device.",
+  "chat.composerEdit.lockFailed.generic": "Couldn't edit this message. Try again.",
+  "chat.composerEdit.saveFailed": "Couldn't save the edit. Try again.",
+  "chat.composerEdit.applyQueue.title": "Apply to queued messages?",
+  "chat.composerEdit.applyQueue.modelAndMode":
+    "You changed the permission to {mode} and the model to {model}. Apply this to all queued messages too?",
+  "chat.composerEdit.applyQueue.model":
+    "You changed the model to {model}. Apply this to all queued messages too?",
+  "chat.composerEdit.applyQueue.mode":
+    "You changed the permission to {mode}. Apply this to all queued messages too?",
+  "chat.composerEdit.applyQueue.confirm": "Apply to queue",
+  "chat.composerEdit.applyQueue.cancel": "Only this message",
+  "chat.composerEdit.applyQueue.failed": "Could not apply to queued messages",
+  "chat.composerEdit.kindMismatch.goal": "A goal message must keep the /goal prefix.",
+  "chat.composerEdit.kindMismatch.text": "A regular message can't be changed into a /goal command.",
+  "chat.queue.editLockedByOther": "Being edited in another window or device",
+  "chat.queue.releaseEdit": "Release",
   "chat.queue.remove": "Remove queued message",
   "chat.queue.turnSteer.steering": "Steering conversation",
   "chat.queue.paused.stopped": "The queue was paused because you stopped the current response",
@@ -5747,6 +6810,26 @@ const enUS: Record<string, string> = {
   "chat.modelChangeNotice.changed": "Switched from {fromModel} to {toModel}",
   "chat.preparing": "Preparing...",
   "chat.remoteGenerating": "Another device is sending a message...",
+  "chat.summaryGroup.explore.one": "Explore {count} item",
+  "chat.summaryGroup.explore.other": "Explore {count} items",
+  "chat.summaryGroup.run.one": "Run {count} command",
+  "chat.summaryGroup.run.other": "Run {count} commands",
+  "chat.summaryGroup.change.label": "Change",
+  "chat.summaryGroup.change.one": "Change {count} file",
+  "chat.summaryGroup.change.other": "Change {count} files",
+  "chat.summaryGroup.unresolved.one": "Change {count} time (path unknown)",
+  "chat.summaryGroup.unresolved.other": "Change {count} times (path unknown)",
+  "chat.summaryGroup.separator": ", ",
+  "chat.summaryGroup.reasoning": "Reasoning",
+  "chat.summaryGroup.explore.completed.one": "Explored {count} item",
+  "chat.summaryGroup.explore.completed.other": "Explored {count} items",
+  "chat.summaryGroup.run.completed.one": "Ran {count} command",
+  "chat.summaryGroup.run.completed.other": "Ran {count} commands",
+  "chat.summaryGroup.change.completed.label": "Changed",
+  "chat.summaryGroup.change.completed.one": "Changed {count} file",
+  "chat.summaryGroup.change.completed.other": "Changed {count} files",
+  "chat.summaryGroup.unresolved.completed.one": "Changed {count} time (path unknown)",
+  "chat.summaryGroup.unresolved.completed.other": "Changed {count} times (path unknown)",
   "chat.reasoning.thinking": "Thinking",
   "chat.reasoning.thought": "Thought",
   "chat.reasoning.durationFewSeconds": "a few seconds",
@@ -5825,57 +6908,22 @@ const enUS: Record<string, string> = {
   "chat.target.status.paused": "Paused",
   "chat.target.status.budget_limited": "Budget limited",
   "chat.target.status.complete": "Done",
-  "chat.target.pause": "Pause goal",
-  "chat.target.resume": "Resume goal",
+  "chat.target.elapsed": "Elapsed {duration}",
+  "chat.target.pause": "Pause",
+  "chat.target.resume": "Resume",
   "chat.target.clear": "Clear goal",
-  "chat.summaryPanel.title": "Status",
   "chat.summaryPanel.duration.hours": "h",
   "chat.summaryPanel.duration.minutes": "m",
   "chat.summaryPanel.duration.seconds": "s",
-  "chat.summaryPanel.showMini": "Collapse to capsule",
-  "chat.summaryPanel.showPanel": "Expand status",
-  "chat.summaryPanel.displayMode": "Status panel display mode",
-  "chat.summaryPanel.displayModeAuto": "Auto expand",
-  "chat.summaryPanel.displayModeExpanded": "Always expanded",
-  "chat.summaryPanel.displayModeCollapsed": "Always collapsed",
-  "chat.summaryPanel.runningBackgroundTasks": "Running background tasks",
-  "chat.summaryPanel.runningBackgroundTasksMiniValue": "{count} background",
-  "chat.summaryPanel.runningBackgroundTasksMiniValuePlural": "{count} background",
   "chat.summaryPanel.stopRunningBackgroundTask": "Stop running background task",
+  "chat.summaryPanel.stopRunningSubagent": "Stop running agent",
+  "chat.summaryPanel.stopSubagentFailed": "Could not stop the agent. Try again.",
   "chat.summaryPanel.openRunningSubagentSession": "Open subagent session",
-  "chat.composer.backgroundWorks.tooltipTerminal": "Open running terminals",
-  "chat.composer.backgroundWorks.tooltipAgent": "Open running agents",
-  "chat.composer.backgroundWorks.tooltipWorkflow": "Open running workflows",
-  "chat.composer.backgroundWorks.tooltipWorkflowDetails": "Open workflow details",
-  "chat.composer.backgroundWorks.tooltipMixed": "Open running terminals and agents",
-  "chat.composer.backgroundWorks.ariaLabel":
-    "Open running background tasks: {bashCount} Bash, {workflowCount} workflow, {subagentCount} Subagent, {count} total",
   "chat.summaryPanel.goalIterationValue": "Iteration {count}",
-  "chat.summaryPanel.todoGoalIterationGroup": "Iteration {count}",
-  "chat.summaryPanel.todoSessionGroup": "Session",
-  "chat.statusPanel.environment": "Git tools",
-  "chat.statusPanel.changes": "Changes",
-  "chat.statusPanel.branch": "Branch",
-  "chat.statusPanel.commitPush": "Commit / Push",
-  "chat.statusPanel.clean": "Clean",
-  "chat.statusPanel.goal": "Goal",
-  "chat.statusPanel.sessionPlans": "Plans",
-  "chat.statusPanel.planFallback": "Plan",
-  "chat.statusPanel.openPlan": "Open plan: {title}",
-  "chat.statusPanel.todo": "Progress",
-  "chat.statusPanel.todoCompletedExpanded": "Hide {count} completed",
-  "chat.statusPanel.todoCompletedFold": "{count} completed",
-  "chat.statusPanel.todoEarlierFold": "{count} earlier",
-  "chat.statusPanel.todoLaterFold": "{count} later",
-  "chat.statusPanel.todoWaitingExpanded": "Hide {count} waiting",
-  "chat.statusPanel.todoWaitingFold": "{count} waiting",
-  "chat.statusPanel.terminals": "Terminals",
-  "chat.statusPanel.agents": "Agents",
-  "chat.statusPanel.workflows": "Workflows",
-  "chat.statusPanel.runningStatusValue": "{count} in background",
-  "chat.statusPanel.runningStatusValuePlural": "{count} in background",
-  "chat.statusPanel.runningAgentsValue": "{count} running",
-  "chat.statusPanel.runningAgentsValuePlural": "{count} running",
+  "chat.changeSummary.latest": "Most recent file changes",
+  "chat.changeSummary.retry": "Could not load changes. Retry",
+  "chat.changeSummary.separateEdits": "Separate edits",
+  "chat.statusPanel.viewAllChanges": "View all changes",
   "chat.statusPanel.runningStop": "Stop",
   "chat.toolbar.connection.switchFailed": "Could not switch connection. Select again to retry.",
   "chat.toolbar.combined.provider": "Provider",
@@ -5890,6 +6938,7 @@ const enUS: Record<string, string> = {
   "chat.agentSwitch.success": "Switched to {provider}",
   "chat.agentSwitch.failed": "Could not switch agent",
   "chat.toolbar.model.manageModels": "Manage models",
+  "chat.toolbar.model.clearSearch": "Clear search",
   "chat.toolbar.model.searchPlaceholder": "Search models...",
   "chat.toolbar.model.empty": "No models found",
   "chat.toolbar.modelSwitch.stage.settingModel": "Switching model...",
@@ -5902,6 +6951,9 @@ const enUS: Record<string, string> = {
     "A task is running. Finish it before switching model providers.",
   "chat.toolbar.modelSwitch.lockedByRunningTask.short": "busy",
   "chat.goal.runningBlocked": "Set a goal after the current task finishes.",
+  "chat.goal.emptyObjective": "Enter a goal after /goal.",
+  "chat.goal.unsupportedCommand":
+    "This Goal command is not supported here. Use /goal <objective> or /goal resume.",
   "chat.goal.planModeBlocked": "Goal is unavailable in Plan mode. Switch modes to continue.",
   "chat.slash.app.plan.label": "Plan mode",
   "chat.slash.app.plan.description": "Enable Plan mode",
@@ -5963,6 +7015,53 @@ const enUS: Record<string, string> = {
   "chat.toolCall.previewUnavailable": "Preview unavailable",
   "chat.toolCall.loading": "Loading...",
   "chat.toolCall.planFile": "Plan file",
+  "chat.toolCall.session.ListSessions": "Find sessions",
+  "chat.toolCall.session.ReadSession": "Read session",
+  "chat.toolCall.session.SendToSession": "Send message",
+  "chat.toolCall.session.WaitSessions": "Wait for sessions",
+  "chat.toolCall.session.ListSessions.running": "Searching",
+  "chat.toolCall.session.ReadSession.running": "Reading",
+  "chat.toolCall.session.SendToSession.running": "Sending",
+  "chat.toolCall.session.WaitSessions.running": "Waiting",
+  "chat.toolCall.session.found": "Sessions found: {count}",
+  "chat.toolCall.session.count": "Sessions: {count}",
+  "chat.toolCall.session.unknown": "Outcome unknown",
+  "chat.toolCall.session.idle": "Idle",
+  "chat.toolCall.session.running": "Running",
+  "chat.toolCall.session.attention": "Needs attention",
+  "chat.toolCall.session.accepted": "Accepted",
+  "chat.toolCall.session.queued": "Queued",
+  "chat.toolCall.session.completed": "Completed",
+  "chat.toolCall.session.stopped": "Stopped",
+  "chat.toolCall.session.failed": "Failed",
+  "chat.toolCall.session.rejected": "Rejected",
+  "chat.toolCall.session.pending": "Pending",
+  "chat.toolCall.session.waitEnded": "Wait ended",
+  "chat.toolCall.session.timedOut": "Wait timed out",
+  "chat.toolCall.session.cancelled": "Wait cancelled",
+  "chat.toolCall.session.message": "Message",
+  "chat.toolCall.session.messages": "Messages",
+  "chat.toolCall.session.target": "Target session",
+  "chat.toolCall.session.sessions": "Sessions",
+  "chat.toolCall.session.result": "Result",
+  "chat.toolCall.session.unknownSession": "Unknown session",
+  "chat.toolCall.session.empty": "No sessions found in the searched scope",
+  "chat.toolCall.session.scope": "Search scope",
+  "chat.toolCall.session.partial": "Search coverage is incomplete; some sources were not searched",
+  "chat.toolCall.session.more": "More results available",
+  "chat.toolCall.session.noMessages": "No messages",
+  "chat.toolCall.session.waitingResult": "Waiting for result",
+  "chat.toolCall.session.textResult": "Text result",
+  "chat.toolCall.session.noResult": "No result available",
+  "chat.toolCall.session.role.user": "User",
+  "chat.toolCall.session.role.assistant": "Assistant",
+  "chat.toolCall.session.role.system": "System",
+  "chat.toolCall.session.role.tool": "Tool",
+  "chat.toolCall.fallback.noParameters": "No parameters",
+  "chat.toolCall.fallback.waiting": "Waiting for result",
+  "chat.toolCall.fallback.noResult": "No result available",
+  "chat.toolCall.fallback.error": "Error",
+  "chat.toolCall.fallback.copyFailed": "Copy failed. Please try again.",
   "chat.toolCall.result": "Result",
   "chat.toolCall.mcp.callDetails": "View call details",
   "chat.toolCall.mcp.result": "Result",
@@ -5972,8 +7071,6 @@ const enUS: Record<string, string> = {
   "chat.toolCall.mcp.parameters": "Parameters",
   "chat.toolCall.toolCall": "Tool call",
   "chat.toolCall.kind.read": "Read",
-  "chat.toolCall.explore.bucket.fetch.one": "fetch",
-  "chat.toolCall.explore.bucket.fetch.other": "fetches",
   "chat.toolCall.kind.webFetch": "Fetch",
   "chat.toolCall.webFetch.fetching": "Fetching",
   "chat.toolCall.kind.search": "Search",
@@ -6007,20 +7104,10 @@ const enUS: Record<string, string> = {
   "chat.toolCall.execute.running": "Running",
   "chat.toolCall.execute.ran": "Ran",
   "chat.toolCall.execute.execute": "Execute",
-  "chat.toolCall.executeGroup.label": "Terminal",
-  "chat.toolCall.changesGroup.label": "Changes",
-  "chat.toolCall.changesGroup.file.one": "{count} file",
-  "chat.toolCall.changesGroup.file.other": "{count} files",
-  "chat.toolCall.changesGroup.tool.one": "{count} tool",
-  "chat.toolCall.changesGroup.tool.other": "{count} tools",
   "chat.toolCall.execute.terminal": "Terminal",
   "chat.toolCall.execute.expandCommand": "Show full command",
   "chat.toolCall.execute.collapseCommand": "Collapse",
   "chat.toolCall.execute.noOutput": "No output.",
-  "chat.toolCall.executeGroup.command.one": "{count} command",
-  "chat.toolCall.executeGroup.command.other": "{count} commands",
-  "chat.toolCall.executeGroup.failed": "{count} failed",
-  "chat.toolCall.executeGroup.stopped": "{count} stopped",
   "chat.toolCall.nodeRepl.processing": "Working",
   "chat.toolCall.nodeRepl.completed": "Completed",
   "chat.toolCall.nodeRepl.finished": "Operation completed",
@@ -6146,8 +7233,8 @@ const enUS: Record<string, string> = {
   "chat.toolCall.workflow.timeline.roster.door.list": "{count} more subagents · list them here",
   "chat.toolCall.workflow.timeline.roster.door.fold": "{count} more subagents · fold",
   // 门后名单末尾的那一行：被淘汰的子代理没有行，差额在这里说明（本仓的轻量 intl 无 ICU 复数）。
-  "chat.toolCall.workflow.timeline.roster.unlisted.one": "1 more agent not listed",
-  "chat.toolCall.workflow.timeline.roster.unlisted.many": "{count} more agents not listed",
+  "chat.toolCall.workflow.timeline.roster.unlisted.one": "1 more subagent not listed",
+  "chat.toolCall.workflow.timeline.roster.unlisted.many": "{count} more subagents not listed",
   "chat.toolCall.workflow.timeline.ledge.earlier": "{count} earlier phase(s), scrolled out of view",
   "chat.toolCall.workflow.timeline.ledge.later": "{count} later phase(s), scrolled out of view",
   "chat.toolCall.workflow.timeline.scrollbar": "Timeline scroll position",
@@ -6161,10 +7248,10 @@ const enUS: Record<string, string> = {
   "chat.toolCall.workflow.card.steps": "{done}/{total} steps",
   "chat.toolCall.workflow.card.phase": "{count} phase",
   "chat.toolCall.workflow.card.phases": "{count} phases",
-  "chat.toolCall.workflow.card.agent": "{count} agent",
-  "chat.toolCall.workflow.card.agents": "{count} agents",
-  "chat.toolCall.workflow.card.agentWorking": "{count} agent working",
-  "chat.toolCall.workflow.card.agentsWorking": "{count} agents working",
+  "chat.toolCall.workflow.card.agent": "{count} subagent",
+  "chat.toolCall.workflow.card.agents": "{count} subagents",
+  "chat.toolCall.workflow.card.agentWorking": "{count} subagent working",
+  "chat.toolCall.workflow.card.agentsWorking": "{count} subagents working",
   "chat.toolCall.workflow.card.tokens": "{count} tokens",
   "chat.toolCall.workflow.card.round": "round {count}",
   "chat.toolCall.workflow.card.rounds": "{count} rounds",
@@ -6790,13 +7877,6 @@ const enUS: Record<string, string> = {
   "chat.toolCall.sessionContext.result": "Result",
   "chat.toolCall.sessionContext.noResult": "No context returned.",
   "chat.toolCall.explore.label": "Explore",
-  "chat.toolCall.explore.bucket.search.one": "search",
-  "chat.toolCall.explore.bucket.search.other": "searches",
-  "chat.toolCall.explore.bucket.list.one": "list",
-  "chat.toolCall.explore.bucket.list.other": "lists",
-  "chat.toolCall.explore.bucket.file.one": "file",
-  "chat.toolCall.explore.bucket.file.other": "files",
-  "chat.toolCall.explore.bucket.items": "items",
   "chat.toolCall.explore.emptySummary": "0 files",
   "chat.toolCall.source.subAgent": "SubAgent",
   "chat.toolCall.agent.label": "SubAgent",
@@ -6831,6 +7911,14 @@ const enUS: Record<string, string> = {
   "chat.attachments.maxFiles": "You can attach up to {count} attachments",
   "chat.attachments.maxFileSize": "Attachments must be {sizeMb} MB or smaller",
   "chat.attachments.readFailed": "Failed to read attachment: {message}",
+  "chat.attachments.unreadable.missingContent":
+    "Attachment {filename} has no readable content. Please add it again.",
+  "chat.attachments.unreadable.malformedData":
+    "Attachment {filename} contains invalid data. Please add it again.",
+  "chat.attachments.unreadable.readFailed":
+    "Couldn't read attachment {filename}. Please add it again.",
+  "chat.attachments.clipboardText.unsupported":
+    "Pasting text as an attachment isn't supported on this platform",
   "chat.attachments.missingInlineImageContent":
     "Image attachment {filename} is missing its file content. Please add it again.",
   "chat.attachments.missingInlinePdfContent":
@@ -6850,11 +7938,30 @@ const enUS: Record<string, string> = {
   "chat.attachments.preview.openText": "Open text attachment",
   "chat.attachments.topicHistory": "Topic history · {count} messages",
   "chat.attachments.preview.openPdf": "Open PDF preview",
+  "chat.attachments.preview.openFile": "Open file preview",
+  "chat.attachments.preview.attachmentUnavailable":
+    "This attachment is no longer available to preview.",
   "chat.attachments.preview.title": "Image preview",
   "chat.attachments.preview.pdfLoading": "Loading PDF preview…",
   "chat.attachments.preview.pdfUnavailable": "This PDF is no longer available to preview.",
   "markdownImage.previous": "Previous image",
   "markdownImage.next": "Next image",
+  "imageEditor.tools": "Image editing tools",
+  "imageEditor.select": "Select and move",
+  "imageEditor.pen": "Pen",
+  "imageEditor.text": "Text",
+  "imageEditor.rectangle": "Rectangle",
+  "imageEditor.ellipse": "Ellipse",
+  "imageEditor.arrow": "Arrow",
+  "imageEditor.color": "Annotation color",
+  "imageEditor.undo": "Undo",
+  "imageEditor.redo": "Redo",
+  "imageEditor.save": "Save to chat",
+  "imageEditor.saving": "Saving…",
+  "imageEditor.saveFailed": "Could not save the image. Try again.",
+  "imageEditor.noComposer": "No chat input is available for this image",
+  "imageEditor.textValue": "Annotation text",
+  "imageEditor.applyText": "Add text",
   "markdownImage.zoomIn": "Zoom in",
   "markdownImage.zoomOut": "Zoom out",
   "markdownImage.download": "Download image",
@@ -6930,6 +8037,8 @@ const enUS: Record<string, string> = {
   "chat.slash.emptyResults": "No matching slash commands",
   // Errors
   "chat.error.connectionLost": "Connection to agent lost",
+  "chat.error.runtimeRecycledReconnectFailed":
+    "The ZCode agent runtime was recycled and reconnecting failed",
   "chat.error.processExited": "Agent process exited unexpectedly",
   "chat.error.dismiss": "Dismiss error",
   "chat.error.retry": "Retry",
@@ -6953,21 +8062,30 @@ const enUS: Record<string, string> = {
   "chat.error.modelSettings": "Model settings",
   "chat.error.setModels": "Set",
 
+  "chat.quota.personal.low": "Plan quota: {percent} left.",
+  "chat.quota.personal.exhausted": "Plan quota exhausted.",
+
   // Start Plan per-bucket quota reminders
   "chat.quota.startPlan.bucketDailyLow":
     "{model} has {percent} of its daily quota remaining ({remaining} tokens).",
   "chat.quota.startPlan.bucketActivityLow":
     "{model} has {percent} of its promotional quota remaining ({remaining} tokens).",
+  "chat.quota.credits.low":
+    "Plan quota: {percent} left. Packs are used automatically when exhausted.",
+  "chat.quota.credits.exhausted":
+    "Plan quota exhausted. Add credits, upgrade, or wait for a reset.",
+  "chat.quota.credits.using":
+    "Plan quota exhausted. Packs are used automatically, earliest expiry first.",
   "chat.quota.startPlan.modelVeryLow":
     "{model} has {percent} of its plan quota remaining ({remaining} tokens).",
   "chat.quota.startPlan.modelExhausted":
-    "All available quota for {model} has been used up. Switch models or upgrade your plan.",
+    "All available quota for {model} has been used up. Switch to another model or to a Coding Plan subscription.",
   "chat.quota.startPlan.dailyExhausted":
-    "Your Start Plan quota has been used up. Upgrade your plan or wait for the quota to reset.",
+    "Your Start Plan quota has been used up. Switch to a Coding Plan subscription, or wait for the quota to reset.",
   "chat.quota.startPlan.concurrentLimit":
-    "The system is busy. Please switch models, upgrade your account, or try again later.",
+    "The system is busy. Please switch models, switch to a Coding Plan subscription, or try again later.",
   "chat.quota.startPlan.concurrentLimit.retryExhausted":
-    "The system is busy, and automatic retries have reached the maximum count. Please try again later or upgrade your account.",
+    "The system is busy, and automatic retries have reached the maximum count. Please try again later or switch to a Coding Plan subscription.",
   "chat.quota.startPlan.concurrentLimit.switchModel":
     "The current model request concurrency limit has been reached. Switch models to continue your current task.",
   "chat.quota.mcp.quotaExhausted":
@@ -6989,6 +8107,11 @@ const enUS: Record<string, string> = {
   "chat.permission.approveAlways": "Always allow",
   "chat.permission.allowForSession": "Allow for session",
   "chat.permission.responseFailed": "Approval did not complete. Please retry.",
+  "chat.permission.switchAction": "Allow and switch to",
+  "chat.permission.retryCommittedMode":
+    "{mode} was already saved. Select the approval action again to finish in that mode.",
+  "chat.permission.allowAndSwitch": "Allow and switch to {mode}",
+  "chat.permission.switchProjectHint": "New sessions in this project will also use this mode.",
   "chat.permission.fullAccess": "Full access",
   "chat.permission.fullAccess.description":
     "Grant the agent full access without further confirmation.",
@@ -7126,6 +8249,22 @@ const enUS: Record<string, string> = {
   "mode.label.glm.plan": "Plan mode",
   "mode.label.glm.guarded": "Autonomous mode",
   "mode.description.glm.guarded": "Ask when there’s risk",
+  "mode.yoloConfirmation.title": "Enable full access?",
+  "mode.yoloConfirmation.description":
+    "Tasks can perform the following actions without asking for your approval each time.",
+  "mode.yoloConfirmation.files": "Files and folders",
+  "mode.yoloConfirmation.files.description": "Read, create, change, and delete accessible files.",
+  "mode.yoloConfirmation.commands": "Terminal commands",
+  "mode.yoloConfirmation.commands.description":
+    "Run commands, install software, or change system settings.",
+  "mode.yoloConfirmation.network": "Network and apps",
+  "mode.yoloConfirmation.network.description":
+    "Access the network, send data, and use connected apps.",
+  "mode.yoloConfirmation.risk":
+    "These actions may cause data loss or disclosure. Enable only for tasks you trust. You can switch to another permission mode at any time.",
+  "mode.yoloConfirmation.acknowledgement":
+    "I understand the risks and take responsibility for my data security.",
+  "mode.yoloConfirmation.confirm": "Confirm",
   "mode.label.glm.yolo": "Full access",
   "mode.description.glm.default": "Use default confirmations.",
   "mode.description.glm.build": "Ask before file changes.",
@@ -7176,7 +8315,7 @@ const enUS: Record<string, string> = {
     "Claude Code does not recognize {command} (args: {args}). Check the command name, or switch to an Agent/skill that supports it and try again.",
   "zcode.error.providerBusiness.1006": "Your login session has expired. Please sign in again.",
   "zcode.error.providerBusiness.1005":
-    "Today's free plan quota has been used up. Upgrade to continue now, or wait for the quota to reset.",
+    "Today's free plan quota has been used up. Switch to a Coding Plan subscription or another model, or wait for the quota to reset.",
   "zcode.error.providerBusiness.3006":
     "The current model is not included in this plan. Switch to an allowed model and try again.",
   "zcode.error.providerBusiness.3002":
@@ -7184,13 +8323,17 @@ const enUS: Record<string, string> = {
   "zcode.error.providerBusiness.3001":
     "The request parameters are invalid. Check the input and try again.",
   "zcode.error.providerBusiness.3008":
-    "The system is busy. Please switch models, upgrade your account, or try again later.",
+    "The system is busy. Please switch models, switch to a Coding Plan subscription, or try again later.",
   "zcode.error.providerBusiness.3009":
-    "The system is busy. Please switch models, upgrade your account, or try again later.",
+    "The system is busy. Please switch models, switch to a Coding Plan subscription, or try again later.",
   "zcode.error.providerBusiness.3010":
-    "The system is busy. Please switch models, upgrade your account, or try again later.",
+    "The system is busy. Please switch models, switch to a Coding Plan subscription, or try again later.",
   "zcode.error.providerBusiness.3102":
-    "This run exceeded the maximum single-run time. Create a new off-peak task to continue.",
+    "Your device was offline when this task reached the front of the queue. The quota has been returned. Keep your device online and create a new idle-time task.",
+  "zcode.error.providerBusiness.3106":
+    "This run exceeded the maximum single-run time. Create a new idle-time task to continue.",
+  "zcode.error.offPeakTicketExpired":
+    "This idle-time task can no longer continue. Create a new idle-time task.",
   "zcode.error.providerBusiness.2007":
     "The upstream service is temporarily unavailable. Please try again later.",
   "zcode.error.providerBusiness.429":
@@ -7228,6 +8371,7 @@ const enUS: Record<string, string> = {
   "resourceManager.appUsage": "ZCode",
   "resourceManager.systemUsage": "System",
   "resourceManager.category.base": "Base services",
+  "resourceManager.category.task": "Task processes",
   "resourceManager.category.builtinPlugin": "Built-in plugins",
   "resourceManager.category.communityPlugin": "Community plugins",
   "resourceManager.empty": "No processes",
@@ -7293,7 +8437,6 @@ const enUS: Record<string, string> = {
   "feedback.time.daysAgo": "{count} day(s) ago",
   "feedback.time.submittedAt": "Submitted {time}",
   "feedback.title.fallback": "User feedback",
-  "feedback.submit.notReported": "Not reported",
   "feedback.tickets.newFeedback": "New feedback",
   "feedback.tickets.backToList": "Back to list",
   "feedback.tickets.empty.title": "No feedback yet",
@@ -7524,6 +8667,8 @@ const enUS: Record<string, string> = {
   "feedback.submit.submitting": "Submitting",
   "feedback.submit.submit": "Submit feedback",
   "feedback.submit.screenshotLimit": "You can add up to {count} screenshots",
+  "feedback.submit.screenshotReadFailed":
+    "Couldn't read screenshot {filename}. Please add it again.",
   "feedback.featureRequest.title": "Request a feature",
   "feedback.featureRequest.descriptionLabel": "Request description",
   "feedback.featureRequest.descriptionPlaceholder":
@@ -7579,7 +8724,8 @@ const enUS: Record<string, string> = {
   "forms.validation.namePattern": "Name can only contain letters, numbers, and hyphens",
   "forms.validation.descriptionRequired": "Description is required",
   "forms.validation.systemPromptRequired": "System prompt is required",
-  "forms.validation.agentNameHint": "Letters, numbers, and hyphens only, 3-50 characters",
+  "forms.validation.agentNameHint":
+    "English letters, digits, and hyphens (-) only, 3–50 characters",
   "forms.validation.agentDescriptionHint": "Briefly describe the subagent's purpose",
   "forms.validation.agentSystemPromptHint": "Define the subagent's behavior and capabilities",
   "forms.validation.fileExists": "File {fileName} already exists",
@@ -7725,6 +8871,7 @@ const enUS: Record<string, string> = {
   "automations.runNowQueued": "Triggered — starting soon",
   "automations.runNowAlreadyRunning": "A run is already in progress",
   "automations.runNowFailed": "Could not trigger run",
+  "automations.runNowHostMismatch": "This task belongs to a different device and can't run here",
   "automations.error.create": "Could not create the task. Try again.",
   "automations.error.createLimit":
     "You can keep up to {limit} scheduled tasks, including paused, completed, and failed tasks. Delete one before creating another.",
@@ -7823,7 +8970,7 @@ const enUS: Record<string, string> = {
   "automations.customRepeat.frequency": "Repetition frequency",
   "automations.customRepeat.ends": "Ends",
   "automations.customRepeat.neverEnds": "Never ends",
-  "automations.customRepeat.endsOption": "Ends",
+  "automations.customRepeat.endsOption": "On date",
   "automations.customRepeat.hours": "hours",
   "automations.customRepeat.days": "days",
   "automations.customRepeat.minutes": "min",
@@ -7886,11 +9033,6 @@ const enUS: Record<string, string> = {
     "ZCode Computer Use is still preparing — its tools aren't loaded yet. Grant the permissions below; tools appear once the helper is ready.",
   "chat.toolCall.cua.requestAccess": "Check Computer Use access",
   "chat.toolCall.cua.appName": "Computer Use",
-  "chat.toolCall.cua.group.completedLabel": "Computer Use",
-  "chat.toolCall.cua.group.event.one": "{count} event",
-  "chat.toolCall.cua.group.event.other": "{count} events",
-  "chat.toolCall.cua.group.message.one": "{count} message",
-  "chat.toolCall.cua.group.message.other": "{count} messages",
   "chat.toolCall.cua.listApps": "List running apps",
   "chat.toolCall.cua.getAppState": "Read app interface",
   "chat.toolCall.cua.listWindows": "List app windows",
@@ -8098,6 +9240,182 @@ const enUS: Record<string, string> = {
     "I used the ZCode Highspeed card and saved {duration}s. Give it a try. Download ZCode https://zcode.z.ai",
   "globalNotice.highspeed.imageSummary": "{tokens} tokens · {duration}s saved",
   "globalNotice.highspeed.close": "Close Highspeed share card",
+  "remoteSync.title": "Data sync",
+  "remoteSync.description": "Sync local configuration to remote devices.",
+  "remoteSync.rules.title": "Sync rules",
+  "remoteSync.rules.description": "Only adds or updates items. Remote-only content is preserved.",
+  "remoteSync.device.status.online": "Connected",
+  "remoteSync.empty.title": "No connected devices",
+  "remoteSync.empty.description":
+    "Connect an SSH, WSL, or Docker device to push this device's configuration to its ~/.zcode directory.",
+  "remoteSync.empty.connect": "Connect remote device",
+  "remoteSync.device.neverSynced": "Not synced yet",
+  "remoteSync.device.lastSynced.today": "Synced today at {time}",
+  "remoteSync.device.lastSynced": "Synced {time}",
+  "remoteSync.device.status.failed": "Last sync failed",
+  "remoteSync.device.status.offline": "Not connected",
+  "remoteSync.device.status.connecting": "Connecting…",
+  "remoteSync.action.open": "Sync configuration",
+  "remoteSync.action.migrate": "Migrate data",
+  "remoteSync.action.retry": "Retry",
+  "remoteSync.action.connect": "Connect",
+  "remoteSync.action.connecting": "Connecting…",
+  "remoteSync.action.close": "Close",
+  "remoteSync.action.pushAll": "Push all",
+  "remoteSync.action.transferringAll": "Syncing all…",
+  "remoteSync.action.transferredAll": "All synced",
+  "remoteSync.action.pushCategory": "Push {category}",
+  "remoteSync.action.clear": "Clear selection",
+  "remoteSync.progress.category": "Syncing {category}…",
+  "remoteSync.action.transferring": "Syncing…",
+  "remoteSync.action.transferAgain": "Sync again",
+  "remoteSync.action.stop": "Stop",
+  "remoteSync.dialog.title": "Data sync",
+  "remoteSync.dialog.minimize": "Minimize; sync continues",
+  "remoteSync.minimized.pushing": "Syncing… Click to view",
+  "remoteSync.minimized.finished": "Sync finished. Click to view results",
+  "remoteSync.minimized.failed": "Sync needs attention. Click to view",
+  "remoteSync.minimized.restore": "Click to restore sync",
+  "remoteSync.dialog.categories": "Sync content",
+  "remoteSync.dialog.offline":
+    "The device is offline, so actions are disabled. The list refreshes automatically when the device is back online.",
+  "remoteSync.category.overview": "Overview",
+  "remoteSync.category.plugins": "Plugins",
+  "remoteSync.category.subagents": "Subagents",
+  "remoteSync.category.skills": "Skills",
+  "remoteSync.category.mcp": "MCP Servers",
+  "remoteSync.category.commands": "Commands",
+  "remoteSync.category.hooks": "Hooks",
+  "remoteSync.category.empty": "No items on this device to sync",
+  "remoteSync.category.loadFailed": "Failed to load: {error}",
+  "remoteSync.overview.description":
+    "Review configuration differences between this device and the target.",
+  "remoteSync.overview.column.category": "Category",
+  "remoteSync.overview.column.local": "Local",
+  "remoteSync.overview.column.remote": "Remote",
+  "remoteSync.overview.loading": "Loading…",
+  "remoteSync.overview.loadFailed": "Failed to load",
+  "remoteSync.difference.matching": "Identical",
+  "remoteSync.difference.changes": "{count} changes",
+  "remoteSync.selection.selectAll": "Select all",
+  "remoteSync.selection.empty": "No items selected",
+  "remoteSync.selection.summary": "{count} items to sync",
+  "remoteSync.selection.failed": "{count} failed",
+  "remoteSync.version.pushSourceOlder": "Local version is older",
+  "remoteSync.version.contentDiffers": "Content differs",
+  "remoteSync.operation.push": "Push",
+  "remoteSync.operation.update": "Update",
+  "remoteSync.operation.difference": "Difference",
+  "remoteSync.operation.synced": "Synced",
+  "remoteSync.blocked.sizeLimit": "Exceeds the size limit and cannot be synced",
+  "remoteSync.blocked.containsSymlink": "Contains a symbolic link and cannot be synced",
+  "remoteSync.blocked.targetSymlink":
+    "The remote item is a symbolic link and cannot be overwritten",
+  "remoteSync.blocked.compatDirectory":
+    "The remote item is in the ~/.agents compatibility directory and cannot be overwritten",
+  "remoteSync.blocked.externalDirectory":
+    "The remote plugin with the same name is outside ~/.zcode/plugins (for example a development checkout) and cannot be updated",
+  "remoteSync.blocked.targetCompatConfig":
+    "The remote device uses the ~/.agents compatibility config; pushing would disable it",
+  "remoteSync.blocked.sourceRemoved": "The source was removed and cannot be synced",
+  "remoteSync.blocked.remoteLatestMismatch":
+    "The latest version from the remote source differs from the version on this device",
+  "remoteSync.blocked.crossMarketplaceDependency":
+    "Depends on a plugin from another marketplace. Mirroring does not support cross-marketplace dependencies",
+  "remoteSync.blocked.unsupportedSource": "This source type cannot be synced",
+  "remoteSync.item.conflict": "The remote item changed. Refresh and try again.",
+  "remoteSync.item.failed": "Sync failed: {error}",
+  "remoteSync.item.unknownError": "Unknown error",
+  "remoteSync.item.stopped": "Stopped",
+  "remoteSync.dependency.missingMcp": "Missing MCP on remote: {names}",
+  "remoteSync.dependency.missingSkills": "Missing skills on remote: {names}",
+  "remoteSync.dependency.nameSeparator": ", ",
+  "remoteSync.dependency.groupSeparator": "; ",
+  "remoteSync.subagents.builtInModelFollowMain": "Built-in · Follow main model",
+  "remoteSync.subagents.targetModelFollowMain": "Remote: Follow main model",
+  "remoteSync.subagents.builtInModel": "Built-in · Model {model}",
+  "remoteSync.subagents.builtInModelWithReasoning":
+    "Built-in · Model {model} · Reasoning effort {level}",
+  "remoteSync.subagents.targetModel": "Remote: {model}",
+  "remoteSync.subagents.targetModelWithReasoning": "Remote: {model} · Reasoning effort {level}",
+  "remoteSync.error.offline": "The device disconnected during the push. The push did not finish.",
+  "remoteSync.error.preflightTimeout":
+    "Checking remote write access timed out. Nothing was written.",
+  "remoteSync.error.pushFailed": "Push failed: {error}",
+  "remoteSync.category.providers": "Model providers",
+  "remoteSync.category.providers.warning":
+    "This device's model configuration is the source of truth and syncs to the remote automatically after you save. API keys and sign-in state sync with it.",
+  "remoteSync.overview.autoSync": "Auto sync",
+  "remoteSync.overview.syncFailed": "Sync failed",
+  "remoteSync.providers.empty": "No custom model providers on this device",
+  "remoteSync.providers.apiKey": "API key {key}",
+  "remoteSync.providers.status.noLane":
+    "Syncs automatically after you open a project on this device",
+  "remoteSync.providers.status.running": "Syncing automatically…",
+  "remoteSync.providers.status.never": "Not synced automatically yet",
+  "remoteSync.providers.status.success": "Synced automatically {time}",
+  "remoteSync.providers.status.failed": "Automatic sync failed {time}: {reason}",
+  "remoteSync.providers.status.loadFailed": "Could not read the automatic sync status",
+  "remoteSync.providers.error.sourceReadFailed": "Could not read the local model configuration",
+  "remoteSync.providers.error.targetCallFailed": "Could not reach the remote sync service",
+  "remoteSync.providers.error.targetWriteFailed":
+    "The remote device could not write the configuration",
+  "remoteSync.providers.error.targetRefreshFailed":
+    "The remote device could not reload the model configuration",
+  "remoteSync.providers.error.targetCommitFailed":
+    "The remote device could not record the sync result",
+  "remoteSync.providers.error.targetApplyFailed":
+    "The remote device could not apply the configuration",
+  "remoteSync.providers.error.capabilityUnavailable":
+    "The remote version does not support model configuration sync",
+  "remoteSync.providers.error.sessionUnavailable": "The remote connection is no longer available",
+  "remoteSync.providers.error.hostExecutionFailed": "The sync could not run on this device",
+  "remoteSync.providers.error.unknown": "Unknown error",
+  "voiceInput.button.start": "Voice input",
+  "voiceInput.button.connecting": "Connecting to speech recognition…",
+  "voiceInput.button.stop": "Stop recording",
+  "voiceInput.button.recognizing": "Recognizing…",
+  "voiceInput.action.openPrivacySettings": "Open System Settings",
+  "voiceInput.action.openSoundSettings": "Open Sound Settings",
+  "voiceInput.permission.title": "Microphone access needed",
+  "voiceInput.permission.description.mac":
+    'Click "Request again", then choose "Allow" in the system dialog. You can also turn on ZCode in System Settings › Privacy & Security › Microphone.',
+  "voiceInput.permission.reauthorize": "Request again",
+  "voiceInput.permission.restartTitle": "Restart ZCode",
+  "voiceInput.permission.restartDescription":
+    'The microphone permission was reset. Restart ZCode, click the microphone, then choose "Allow" in the system dialog.',
+  "voiceInput.permission.relaunch": "Restart ZCode",
+  "voiceInput.permission.granted":
+    "Microphone access is on. Click the microphone to start voice input.",
+  "voiceInput.permission.description.windows":
+    'In Settings › Privacy & security › Microphone, turn on both "Microphone access" and "Let desktop apps access your microphone".',
+  "voiceInput.error.permissionDenied.linux":
+    "Cannot access the microphone. Check the system microphone permission and the PulseAudio / PipeWire input device.",
+  "voiceInput.error.silent":
+    "No sound came from the microphone. Usually the system microphone permission is off or the wrong input device is selected.",
+  "voiceInput.error.silent.linux":
+    "No sound came from the microphone. Check the PulseAudio / PipeWire input device and volume.",
+  "voiceInput.error.noDevice": "No microphone found. Connect a microphone and try again.",
+  "voiceInput.error.noDevice.linux":
+    "No microphone found. Connect a microphone and check the PulseAudio / PipeWire input device.",
+  "voiceInput.error.deviceBusy": "The microphone cannot be used. Another app may be using it.",
+  "voiceInput.error.deviceBusy.linux":
+    "The microphone cannot be used. Another app may be using it. Check the PulseAudio / PipeWire input device.",
+  "voiceInput.error.device_ended": "The microphone was disconnected. Voice input was cancelled.",
+  "voiceInput.error.too_quiet":
+    "No sound detected. Check that the microphone is not muted or too far away.",
+  "voiceInput.error.audio_too_short": "The recording is too short. Try again.",
+  "voiceInput.error.no_speech":
+    "No speech was recognized. Move closer to the microphone and try again.",
+  "voiceInput.error.network": "Cannot connect to speech recognition. Check your network.",
+  "voiceInput.error.proxy":
+    'Cannot connect to speech recognition through the HTTP proxy. Make sure the proxy supports WebSocket, or add the service address to "No proxy", then restart the app.',
+  "voiceInput.error.rate_limited": "Speech recognition is busy. Try again later.",
+  "voiceInput.error.unavailable": "Speech recognition is unavailable. Try again later.",
+  "voiceInput.error.upstream_timeout": "Speech recognition timed out. Try again.",
+  "voiceInput.error.audio_limit_exceeded":
+    "The recording reached the maximum length. The recognized text was kept.",
+  "voiceInput.error.failed": "Speech recognition failed. Try again.",
   ...requestSecurityMessagesEnUS,
 };
 

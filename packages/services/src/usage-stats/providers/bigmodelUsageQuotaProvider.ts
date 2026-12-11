@@ -1,7 +1,13 @@
 /* eslint-disable max-lines -- quota、entitlement 与 monitor 请求共用同一套 provider 鉴权逻辑，拆文件会让 Coding Plan strict key 边界更难追踪。 */
 import { z } from "zod";
+import {
+  isSameOAuthAccountMaterial,
+  type OAuthAccountMaterial,
+} from "#src/oauth/repo/oauthCredentialRepo.js";
 import type {
   ApiClient,
+  CodingPlanCreditsRequest,
+  CodingPlanCreditsSnapshot,
   ApiRequestInit,
   CodingPlanRegularTpsRequest,
   CodingPlanUsageRequest,
@@ -24,15 +30,16 @@ import {
   ApiError,
   BUILTIN_MODEL_PROVIDER_IDS,
   isCodingPlanModelProviderId,
+  isIndividualCodingPlanModelProviderId,
+  resolveModelProviderFamilySpecByProviderId,
   isStartPlanModelProviderId,
   isZaiCodingPlanProviderId,
   buildBigModelApiUrl,
-  buildRuntimeZaiBusinessUrl,
   buildRuntimeZCodeApiUrl,
+  buildRuntimeZaiBusinessUrl,
 } from "@zcode/shared";
 import type { ProviderFamilyDomain } from "@zcode/shared";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
-import type { ICredentialService } from "../../credential/credential.js";
 import type { IAccountRequestAuthService } from "../../model-provider/accountRequestAuthService.js";
 import { readApiJson } from "../../providers/api/apiJson.js";
 import { readEnv } from "../../oauth/providers/configUtils.js";
@@ -72,9 +79,6 @@ import { normalizeLimits, pickPrimaryLimit } from "./bigmodelUsageQuotaMapper.js
 
 const BIGMODEL_QUOTA_PATH = "/api/monitor/usage/quota/limit";
 const CODING_PLAN_RESET_BASE_PATH = "/api/v1/coding-plan/reset";
-const ZCODE_JWT_TOKEN_KEY = "zcodejwttoken";
-const ZAI_OAUTH_ACCESS_TOKEN_KEY = "oauth:zai:access_token";
-const BIGMODEL_OAUTH_ACCESS_TOKEN_KEY = "oauth:bigmodel:access_token";
 const REQUEST_TIMEOUT_MS = 15_000;
 const log = createServiceLogger("usage-stats");
 const EMPTY_MODEL_USAGE_PAYLOAD = {} satisfies BigModelUsageModelUsagePayload;
@@ -82,6 +86,19 @@ const EMPTY_TOOL_USAGE_PAYLOAD = {} satisfies BigModelUsageToolUsagePayload;
 const EMPTY_CREDIT_ACTIVITY_PAYLOAD = {} satisfies BigModelCreditUsageActivityPayload;
 const EMPTY_CREDIT_DETAIL_PAYLOAD = {} satisfies BigModelCreditUsageDetailPayload;
 const EMPTY_MODEL_PERFORMANCE_PAYLOAD = {} satisfies BigModelUsageModelPerformancePayload;
+
+const creditsBalanceSchema = z.object({
+  remainingPercent: z.number().finite().min(0).max(100).nullable(),
+  packageCount: z.number().int().nonnegative(),
+  nearestExpireTime: z.string().nullable().optional(),
+});
+const creditsProductsSchema = z.object({
+  purchasable: z.boolean(),
+  maxPurchaseNum: z.number().int().nonnegative(),
+  subscriptionVersion: z.string().nullable(),
+  products: z.array(z.unknown()),
+});
+const creditsEnvelopeSchema = z.object({ code: z.literal(200), data: z.unknown() });
 
 const codingPlanResetEnvelopeSchema = z.object({
   code: z.number(),
@@ -125,14 +142,14 @@ export interface UsageApiAuthorization {
 
 interface BigModelUsageQuotaProviderOptions {
   apiClient: ApiClient;
+  loadOAuthAccountMaterial(family: "zai" | "bigmodel"): Promise<OAuthAccountMaterial | null>;
   accountRequestAuthService: Pick<
     IAccountRequestAuthService,
-    "resolveAccessCurrent" | "resolveCurrent" | "assertCurrent"
+    "resolveAccessCurrent" | "resolveCurrent"
   >;
   resolveApiAuthorization?: (
     request: UsageApiAuthorizationRequest,
   ) => Promise<UsageApiAuthorization | null>;
-  credentialService?: Pick<ICredentialService, "load">;
   env?: NodeJS.ProcessEnv;
   /**
    * 官方 Server MCP 的凭证来源。缺省时 entitlement 快照的 mcpQuota 恒为 null，
@@ -173,26 +190,87 @@ type ZaiStartPlanBalance = NonNullable<
 
 export class BigModelUsageQuotaProvider {
   private readonly apiClient: ApiClient;
+  private readonly loadOAuthAccountMaterial: BigModelUsageQuotaProviderOptions["loadOAuthAccountMaterial"];
   private readonly accountRequestAuthService: Pick<
     IAccountRequestAuthService,
-    "resolveAccessCurrent" | "resolveCurrent" | "assertCurrent"
+    "resolveAccessCurrent" | "resolveCurrent"
   >;
   private readonly resolveApiAuthorization?: BigModelUsageQuotaProviderOptions["resolveApiAuthorization"];
-  private readonly credentialService?: Pick<ICredentialService, "load">;
   private readonly env: NodeJS.ProcessEnv;
   private readonly officialMcpCredentialSource?: OfficialMcpCredentialSource;
 
   constructor(options: BigModelUsageQuotaProviderOptions) {
     this.apiClient = options.apiClient;
+    this.loadOAuthAccountMaterial = options.loadOAuthAccountMaterial;
     this.accountRequestAuthService = options.accountRequestAuthService;
     this.resolveApiAuthorization = options.resolveApiAuthorization;
-    this.credentialService = options.credentialService;
     this.env = options.env ?? process.env;
     this.officialMcpCredentialSource = options.officialMcpCredentialSource;
   }
 
   async getSnapshot(): Promise<UsageEntitlementSnapshot> {
     return this.getSnapshotForRequest({});
+  }
+
+  async getCodingPlanCredits(
+    request: CodingPlanCreditsRequest,
+  ): Promise<CodingPlanCreditsSnapshot> {
+    const family = resolveModelProviderFamilySpecByProviderId(request.preferredProviderId)?.id;
+    const access = await this.resolveRequestAccountAccess(request.accountAccess);
+    if (
+      !isIndividualCodingPlanModelProviderId(request.preferredProviderId) ||
+      !access ||
+      access.planKind !== "individual-coding-plan" ||
+      access.family !== family
+    )
+      throw new Error("coding_plan_credits_personal_account_required");
+    const account = await this.loadOAuthAccountMaterial(access.family);
+    if (!account?.accessToken.trim() || account.accessToken === account.zcodeJwtToken)
+      throw new Error("coding_plan_credits_business_login_required");
+    // 只读业务接口使用对应平台登录 token，不能发送模型 Key 或 ZCode JWT。
+    const get = async (path: string) => {
+      const url =
+        access.family === "zai"
+          ? buildRuntimeZaiBusinessUrl(this.env, path)
+          : buildBigModelApiUrl(this.env, path);
+      const payload = await readApiJson<unknown>(this.apiClient, url, {
+        method: "GET",
+        headers: { Authorization: account.accessToken },
+        timeoutMs: REQUEST_TIMEOUT_MS,
+      });
+      return creditsEnvelopeSchema.parse(payload).data;
+    };
+    const [balance, products] = await Promise.allSettled([
+      get("/api/biz/boosterPack/usage/remaining").then((value) =>
+        creditsBalanceSchema.parse(value),
+      ),
+      get("/api/biz/boosterPack/products").then((value) => creditsProductsSchema.parse(value)),
+    ]);
+    await this.assertUnchangedRequestAccess(request.accountAccess, access);
+    if (!isSameOAuthAccountMaterial(account, await this.loadOAuthAccountMaterial(access.family)))
+      throw new Error("coding_plan_credits_account_changed");
+    if (balance.status === "rejected" || products.status === "rejected")
+      log.warn(undefined, "加油包只读查询部分失败", {
+        family: access.family,
+        balanceFailed: balance.status === "rejected",
+        productsFailed: products.status === "rejected",
+      });
+    return {
+      generatedAt: Date.now(),
+      balance:
+        balance.status === "fulfilled"
+          ? { ...balance.value, nearestExpireTime: balance.value.nearestExpireTime ?? null }
+          : null,
+      purchase:
+        products.status === "fulfilled"
+          ? {
+              purchasable: products.value.purchasable,
+              maxPurchaseNum: products.value.maxPurchaseNum,
+              subscriptionVersion: products.value.subscriptionVersion,
+              hasProducts: products.value.products.length > 0,
+            }
+          : null,
+    };
   }
 
   async getSnapshotForRequest(
@@ -216,6 +294,10 @@ export class BigModelUsageQuotaProvider {
     const generatedAt = Date.now();
     const teamContext = accountAccess ? resolveTeamPlanContext(accountAccess) : null;
     const providerId = request.preferredProviderId?.trim() ?? "";
+    const account = accountAccess
+      ? await this.loadOAuthAccountMaterial(accountAccess.family)
+      : null;
+    if (teamContext && !account) throw new Error("coding_plan_account_required");
     // 团队权益不以调用 Key 为前置条件；即使 Key 创建/复制失败也保留已确认的订阅。
     const teamEntitlement = teamContext
       ? await fetchBigModelSubscriptionSummary({
@@ -227,9 +309,7 @@ export class BigModelUsageQuotaProvider {
               ? buildZaiQuotaUrl(this.env)
               : buildBigModelQuotaUrl(this.env)),
           teamContext,
-          businessToken: await this.credentialService?.load(
-            `oauth:${teamContext.family}:access_token`,
-          ),
+          businessToken: account?.accessToken,
           timeoutMs: REQUEST_TIMEOUT_MS,
         })
       : null;
@@ -275,11 +355,13 @@ export class BigModelUsageQuotaProvider {
     const limits = normalizeLimits(quotaData?.limits);
     const primaryLimit = pickPrimaryLimit(limits);
     if (accountAccess && providerId) {
-      await this.accountRequestAuthService.assertCurrent({
-        providerId,
-        accountAccess,
-      });
+      await this.assertUnchangedRequestAccess(request.accountAccess, accountAccess);
     }
+    if (
+      account &&
+      !isSameOAuthAccountMaterial(account, await this.loadOAuthAccountMaterial(account.family))
+    )
+      throw new Error("coding_plan_account_changed");
     return {
       generatedAt,
       authenticated: true,
@@ -320,6 +402,27 @@ export class BigModelUsageQuotaProvider {
     if (!accountAccess) return undefined;
     if (!("mode" in accountAccess)) return accountAccess;
     return (await this.accountRequestAuthService.resolveAccessCurrent(accountAccess)) ?? undefined;
+  }
+
+  private async assertUnchangedRequestAccess(
+    requested: UsageEntitlementRequest["accountAccess"],
+    expected: ZCodeAccountAccess,
+  ): Promise<void> {
+    // 静态请求表示当前连接，须重解析原请求；具体 access 是浏览指定套餐，不能强绑当前选择。
+    if (!requested || !("mode" in requested)) return;
+    const current = await this.resolveRequestAccountAccess(requested);
+    const scope = (access: ZCodeAccountAccess | undefined) =>
+      access
+        ? [
+            access.family,
+            access.planKind,
+            access.planKind === "team-coding-plan"
+              ? [access.organizationId, access.projectId, access.productId]
+              : null,
+          ]
+        : null;
+    if (JSON.stringify(scope(current)) !== JSON.stringify(scope(expected)))
+      throw new Error("coding_plan_account_changed");
   }
 
   /**
@@ -653,26 +756,22 @@ export class BigModelUsageQuotaProvider {
     if (!accountAccess) {
       throw new Error("coding_plan_reset_account_access_required");
     }
-    await this.accountRequestAuthService.assertCurrent({
-      providerId: request.preferredProviderId,
-      accountAccess,
-    });
-    const zcodeJwt = (await this.credentialService?.load(ZCODE_JWT_TOKEN_KEY))?.trim() ?? "";
-    if (!zcodeJwt) {
-      throw new Error("coding_plan_reset_zcode_jwt_required");
-    }
-    // reset 同时支持 Z.ai 与 BigModel Coding Plan。固定读取 oauth:bigmodel:access_token
-    // 会让只登录 Z.ai 的用户在请求发出前失败；业务 JWT 必须跟随当前 provider family
-    // 精确选择，禁止跨 family 回退。Header 仍按后端契约直传且不套 Bearer。
-    const codingPlanJwtKey =
-      accountAccess.family === "zai" ? ZAI_OAUTH_ACCESS_TOKEN_KEY : BIGMODEL_OAUTH_ACCESS_TOKEN_KEY;
-    const codingPlanJwt = (await this.credentialService?.load(codingPlanJwtKey))?.trim() ?? "";
-    if (!codingPlanJwt) {
-      throw new Error("coding_plan_reset_maas_jwt_required");
-    }
+    const account = await this.loadOAuthAccountMaterial(accountAccess.family);
+    if (!account?.zcodeJwtToken) throw new Error("coding_plan_reset_zcode_jwt_required");
+    if (!account.accessToken.trim()) throw new Error("coding_plan_reset_maas_jwt_required");
+    await this.assertUnchangedRequestAccess(request.accountAccess, accountAccess);
+    // 关联套餐未必与主登录渠道同名。两种 JWT 必须来自同一会话快照，防止换号时拼接。
+    if (
+      !isSameOAuthAccountMaterial(
+        account,
+        await this.loadOAuthAccountMaterial(accountAccess.family),
+      )
+    )
+      throw new Error("coding_plan_reset_account_changed");
+    const zcodeJwt = account.zcodeJwtToken;
     return {
       zcodeAuthorization: /^Bearer\s/i.test(zcodeJwt) ? zcodeJwt : `Bearer ${zcodeJwt}`,
-      codingPlanAuthorization: codingPlanJwt,
+      codingPlanAuthorization: account.accessToken.trim(),
       teamContext: resolveTeamPlanContext(accountAccess),
     };
   }
@@ -744,9 +843,7 @@ export class BigModelUsageQuotaProvider {
     });
   }
 
-  async getCodingPlanRegularTps(
-    request: CodingPlanRegularTpsRequest,
-  ): Promise<number | undefined> {
+  async getCodingPlanRegularTps(request: CodingPlanRegularTpsRequest): Promise<number | undefined> {
     const startedAt = Date.now();
     let requestUrl: string | undefined;
     let responseHeaders: Record<string, string> = {};
@@ -810,9 +907,7 @@ export class BigModelUsageQuotaProvider {
         EMPTY_MODEL_PERFORMANCE_PAYLOAD,
         { allowMissingData: true },
       );
-      return data.proMaxDecodeSpeed?.findLast(
-        (value) => Number.isFinite(value) && value > 0,
-      );
+      return data.proMaxDecodeSpeed?.findLast((value) => Number.isFinite(value) && value > 0);
     } catch (error) {
       // Bug 原因：Highspeed 仅在 Renderer 记录了 TPS 读取失败文案，Host 层丢失了
       // monitor 的 HTTP status 和 request id，无法与后端日志对账。只输出 ApiError 中的安全诊断头。

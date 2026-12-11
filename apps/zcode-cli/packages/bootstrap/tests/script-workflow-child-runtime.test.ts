@@ -16,7 +16,10 @@ import {
   CREATE_WORKFLOW_TOOL_NAME,
   ESCALATE_TOOL_NAME,
   EVAL_WORKFLOW_SNIPPET_TOOL_NAME,
+  LIST_SAVED_WORKFLOWS_TOOL_NAME,
   LIST_WORKFLOW_RUNS_TOOL_NAME,
+  type McpConnectionSnapshot,
+  type McpServerToolSnapshot,
   type Model,
   type ModelResult,
   type ModelSelection,
@@ -142,6 +145,60 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
     });
   }
 
+  it("borrows the parent's current MCP directory without reconciling or closing its connections", async () => {
+    const startup = Promise.withResolvers<McpConnectionSnapshot>();
+    const connect = vi.fn(() => startup.promise);
+    const close = vi.fn(async () => {});
+    const live: Record<string, McpServerToolSnapshot> = {
+      current: {
+        status: { status: "connected", transport: "stdio", toolCount: 1, updatedAt: "now" },
+        toolsVersion: "1",
+        tools: [{ serverName: "current", toolName: "ping", inputSchema: { type: "object" } }],
+      },
+    };
+    const port = {
+      connectConfiguredServers: connect,
+      close,
+      getToolSnapshot: () => live,
+      connectServer: vi.fn(),
+      disconnectServer: vi.fn(),
+      status: async () => ({}),
+      listTools: async () => [],
+      callTool: vi.fn(),
+    };
+    parentRuntime = createTestAgentRuntime(
+      parentSessionId,
+      {
+        workingDirectory: tempRoot,
+        mcp: { enabled: true, servers: { current: { type: "stdio", command: "current" } } },
+      },
+      { eventStore: parentStore, modelFactory: scriptedModelFactory, mcpPort: port },
+    );
+    const deps = makeDeps();
+    deps.runtimeConfig.mcp = {
+      enabled: true,
+      servers: { stale: { type: "stdio", command: "old" } },
+    };
+    // 父启动始终未完成：不带 scope 的 child 不等待整个启动，直接借用当前已连接的目录。
+    const actor = await createScriptWorkflowAgentRuntime({
+      childSessionId: actorSessionId,
+      deps,
+      request: { opts: {} } as never,
+      traceContext: createRootTraceContext({ sessionId: parentSessionId }),
+    });
+    try {
+      await actor.executeTurn("go");
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(actor.getToolRegistry().has("mcp__current__ping")).toBe(true);
+      expect(actor.getToolRegistry().has("mcp__stale__ping")).toBe(false);
+    } finally {
+      actor.beginShutdown();
+      parentRuntime.beginShutdown();
+      startup.resolve({ statuses: {}, tools: [] });
+    }
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("actor runtime 与父 runtime 共享 event store", async () => {
     const execution = vi.spyOn(executionAdapters, "createNodeExecutionAdapter");
     const actorRuntime = await makeActorRuntime();
@@ -217,7 +274,7 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
     function actorRuntimeWith(ports: {
       workflowSubmitPort?: WorkflowSubmitPort;
       workflowEscalatePort?: WorkflowEscalatePort;
-    }): AgentRuntime {
+    }): Promise<AgentRuntime> {
       return createScriptWorkflowAgentRuntime({
         childSessionId: createSessionId("dwf-actor-tools"),
         deps: makeDeps(),
@@ -227,23 +284,27 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
       });
     }
 
-    it("注入 escalatePort 即为该会话注册 escalate", () => {
-      const registry = actorRuntimeWith({
-        workflowSubmitPort: submitPort,
-        workflowEscalatePort: escalatePort,
-      }).getToolRegistry();
+    it("注入 escalatePort 即为该会话注册 escalate", async () => {
+      const registry = (
+        await actorRuntimeWith({
+          workflowSubmitPort: submitPort,
+          workflowEscalatePort: escalatePort,
+        })
+      ).getToolRegistry();
       expect(registry.has(ESCALATE_TOOL_NAME)).toBe(true);
       expect(registry.has(SUBMIT_RESULT_TOOL_NAME)).toBe(true);
     });
 
-    it("两个端口各自独立成门：只给 submitPort 时 escalate 不注册", () => {
-      const registry = actorRuntimeWith({ workflowSubmitPort: submitPort }).getToolRegistry();
+    it("两个端口各自独立成门：只给 submitPort 时 escalate 不注册", async () => {
+      const registry = (
+        await actorRuntimeWith({ workflowSubmitPort: submitPort })
+      ).getToolRegistry();
       expect(registry.has(SUBMIT_RESULT_TOOL_NAME)).toBe(true);
       expect(registry.has(ESCALATE_TOOL_NAME)).toBe(false);
     });
 
-    it("两个端口都缺席时两个工具都不注册（非 actor 会话的形状）", () => {
-      const registry = actorRuntimeWith({}).getToolRegistry();
+    it("两个端口都缺席时两个工具都不注册（非 actor 会话的形状）", async () => {
+      const registry = (await actorRuntimeWith({})).getToolRegistry();
       expect(registry.has(SUBMIT_RESULT_TOOL_NAME)).toBe(false);
       expect(registry.has(ESCALATE_TOOL_NAME)).toBe(false);
     });
@@ -256,9 +317,9 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
       return (runtime as unknown as { config: Record<string, unknown> }).config;
     }
 
-    it("workflowActor 落到 child config，systemPrompt 不被父会话的 custom prompt 污染", () => {
+    it("workflowActor 落到 child config，systemPrompt 不被父会话的 custom prompt 污染", async () => {
       const deps = makeDeps();
-      const runtime = createScriptWorkflowAgentRuntime({
+      const runtime = await createScriptWorkflowAgentRuntime({
         childSessionId: createSessionId("dwf-actor-persona"),
         configOverrides: { workflowActor: { name: "reviewer", persona: "You review." } },
         deps: {
@@ -273,9 +334,9 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
       expect(config.systemPrompt).toBeUndefined();
     });
 
-    it("没有 workflowActor 时 systemPrompt 照旧回落到父会话配置", () => {
+    it("没有 workflowActor 时 systemPrompt 照旧回落到父会话配置", async () => {
       const deps = makeDeps();
-      const runtime = createScriptWorkflowAgentRuntime({
+      const runtime = await createScriptWorkflowAgentRuntime({
         childSessionId: createSessionId("dwf-actor-legacy"),
         deps: {
           ...deps,
@@ -299,7 +360,7 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
    * （关着就没有 CreateWorkflow，起不了 run），断它只是为了证明继承没有方向性错误。
    */
   describe("script workflow child runtime — 灰度门整体继承父会话", () => {
-    function childRuntimeForParent(parentFlag: boolean | undefined): AgentRuntime {
+    function childRuntimeForParent(parentFlag: boolean | undefined): Promise<AgentRuntime> {
       const deps = makeDeps();
       return createScriptWorkflowAgentRuntime({
         childSessionId: createSessionId(`dwf-actor-gray-${String(parentFlag)}`),
@@ -319,8 +380,8 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
       { parentFlag: true, available: true },
       { parentFlag: undefined, available: true },
       { parentFlag: false, available: false },
-    ])("父会话 dynamicWorkflowEnabled=%j", ({ parentFlag, available }) => {
-      const runtime = childRuntimeForParent(parentFlag);
+    ])("父会话 dynamicWorkflowEnabled=%j", async ({ parentFlag, available }) => {
+      const runtime = await childRuntimeForParent(parentFlag);
       expect(
         (runtime as unknown as { config: { dynamicWorkflowEnabled?: boolean } }).config
           .dynamicWorkflowEnabled,
@@ -329,8 +390,10 @@ describe("script workflow child runtime — actor transcript 直播通道", () =
       // 探针刻意用两个**只读**工具：CreateWorkflow / AmendWorkflow / SaveWorkflow /
       // ResumeWorkflowRun / ResolveWorkflowQuestion 在 workflow_child 里另有一道结构性禁令
       // （tool-allowlist.ts 的 WORKFLOW_CHILD_DISALLOWED_TOOLS），三种取值下恒为 false，
-      // 拿它们当探针只会写出一条永远为真的假断言。
-      expect(registry.has(LIST_WORKFLOW_RUNS_TOOL_NAME)).toBe(available);
+      // 拿它们当探针只会写出一条永远为真的假断言。ListWorkflowRuns / GetWorkflowRun 同理
+      // （2026-10-21 起子 runtime 不持有 run 端口而不注册，见 RUN_INTROSPECTION_TOOLS），所以换成
+      // 不经 run 端口的 ListSavedWorkflows。
+      expect(registry.has(LIST_SAVED_WORKFLOWS_TOOL_NAME)).toBe(available);
       expect(registry.has(EVAL_WORKFLOW_SNIPPET_TOOL_NAME)).toBe(available);
       // 反向断言：门只碰工作流那几件，普通工具面在三种取值下都在。
       expect(registry.has("Read")).toBe(true);
@@ -444,7 +507,7 @@ describe("script workflow child runtime — 与父会话共享 model factory", (
     deps.modelFactory =
       parentModelFactory as unknown as ScriptWorkflowAgentRuntimeDeps["modelFactory"];
 
-    const actorRuntime = createScriptWorkflowAgentRuntime({
+    const actorRuntime = await createScriptWorkflowAgentRuntime({
       childSessionId: createSessionId("dwf-actor-model-wiring"),
       deps,
       request: { opts: {} } as never,
@@ -483,14 +546,14 @@ describe("script workflow child runtime — 与父会话共享 model factory", (
         throw new Error("not called");
       },
     });
-    expect(() =>
+    await expect(
       createScriptWorkflowAgentRuntime({
         childSessionId: createSessionId("dwf-actor-model-bare"),
         deps,
         request: { opts: { model: "GLM-5.3-Highspeed" } } as never,
         traceContext: createRootTraceContext({ sessionId: parentSessionId }),
       }),
-    ).toThrow(/provider-qualified/);
+    ).rejects.toThrow(/provider-qualified/);
   });
 });
 
@@ -636,8 +699,8 @@ describe("script workflow child runtime — 对外交互端口由父 runtime 铸
 /**
  * workflow 子代理跑在发起会话的权限模式上（docs/dynamic-workflow/launch.md「Permissions inside a
  * run」）：该问时经父 runtime 派生的 broker 请求用户，origin 标注这个子代理，并镜像到父会话；
- * guarded 的危险命令是 user-once，拒绝时命令不执行、拒绝结果回到子代理。YOLO 不问普通工具，
- * AskUserQuestion 在任何模式下都问。
+ * guarded 的危险命令是 user-once，拒绝时命令不执行、拒绝结果回到子代理。YOLO 不问普通工具。
+ * 子代理没有 AskUserQuestion：它要人判断时 escalate 给主代理。
  */
 describe("script workflow child runtime — 子代理经父 broker 请求权限与提问", () => {
   const parentSessionId = createSessionId("dwf-parent-guarded");
@@ -905,7 +968,7 @@ describe("script workflow child runtime — 子代理经父 broker 请求权限�
     );
   });
 
-  it("AskUserQuestion：子代理的提问经父会话送达，父流里有带 origin 的 PermissionRequested", async () => {
+  it("AskUserQuestion：子代理的工具面里没有它，调用不会向用户提问，父流里也没有 PermissionRequested", async () => {
     firstToolCall = {
       id: "actor-question",
       name: "AskUserQuestion",
@@ -929,24 +992,17 @@ describe("script workflow child runtime — 子代理经父 broker 请求权限�
         if (event.sessionId === parentSessionId) parentEvents.push(event);
       },
     });
-    // YOLO 也问：AskUserQuestion 在任何模式下都要用户作答。
-    const actorRuntime = await makeActorRuntime("yolo");
+    // build 模式下普通工具都会问；即便如此 AskUserQuestion 也到不了用户面前。
+    const actorRuntime = await makeActorRuntime("build");
     await actorRuntime.executeTurn("go");
 
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({
-      sessionId: parentSessionId,
-      toolName: "AskUserQuestion",
-      origin: { kind: "subagent", childSessionId: actorSessionId },
-    });
-    const requested = parentEvents.filter(
-      (event) => event.type === SessionEventType.PermissionRequested,
-    );
-    expect(requested).toHaveLength(1);
-    expect(requested[0]!.payload).toMatchObject({
-      toolName: "AskUserQuestion",
-      origin: { kind: "subagent", description: "reviewer (agent#1@0)" },
-    });
+    expect(requests).toHaveLength(0);
+    expect(
+      parentEvents.filter((event) => event.type === SessionEventType.PermissionRequested),
+    ).toHaveLength(0);
+    // 工具调用被当作不可用工具回给子代理，turn 照常结束（第二次模型请求带着这条错误结果）。
+    expect(modelRequests).toHaveLength(2);
+    expect(modelRequests[1]).toContain("actor-question");
   });
 });
 
@@ -1207,5 +1263,115 @@ describe("script workflow child runtime — 子代理的技能清单", () => {
     const deps = skillDeps({ pluginSkillRoots: [] });
     (deps.configResult.config.features as { skill: boolean }).skill = false;
     expect(createWorkflowChildSkillPort(deps)).toBeUndefined();
+  });
+});
+
+/**
+ * workflow child（legacy script workflow 子代理 / dwf actor）里不得有 Agent 工具。
+ *
+ * 子代理目录的遗留判据（apps/zcode-cli/docs/design/v2/tool/07-subagent.md「上一代 runtime 遗留的
+ * Agent」，2026-11-24）：后台 Agent 是否还在跑，以父会话 runtime 的登记表为准；本次查询取不到父会话
+ * record 时登记表按空处理。workflow child 的 sessionId 是 detached live session，不在协议服务端的
+ * `context.sessions` 里——它若能启动后台 Agent，那个 Agent 就不在目录能看到的任何一份登记表里，
+ * 运行中会被判成遗留（lost）。判据按「这类子会话没有 Agent 工具」成立，这里把前提钉住。
+ *
+ * 当前挡住它的只有一处：`subagents: { enabled: false }`（core 以 subagentPort 在场为准注册 Agent）。
+ * 它排在 `...input.configOverrides` 之前，调用方若为别的字段带上整份 `subagents` 切片就会把它冲掉；
+ * 按 taskType 的结构性禁令（core 的 tool-allowlist.ts）不含 Agent，taskType 自己挡不住。
+ */
+describe("script workflow child runtime — 子会话里没有 Agent 工具", () => {
+  type ChildConfigOverrides = NonNullable<
+    Parameters<typeof createScriptWorkflowAgentRuntime>[0]["configOverrides"]
+  >;
+
+  const parentSessionId = createSessionId("dwf-parent-no-nested-agent");
+  let tempRoot: string;
+  let parentRuntime: AgentRuntime;
+  let modelFactory: ReturnType<typeof createTestModelFactory>;
+
+  beforeEach(async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), "zcode-child-no-nested-agent-"));
+    modelFactory = createTestModelFactory({});
+    parentRuntime = createTestAgentRuntime(
+      parentSessionId,
+      { workingDirectory: tempRoot },
+      {
+        eventStore: createInMemorySessionEventStore(),
+        fileSystemPort: createNodeFileSystemAdapter(),
+        modelFactory,
+      },
+    );
+  });
+
+  afterEach(async () => {
+    await rm(tempRoot, { force: true, recursive: true });
+  });
+
+  async function childRuntimeWith(configOverrides?: ChildConfigOverrides): Promise<AgentRuntime> {
+    const deps = {
+      agentTelemetry: createModelTelemetry().agentExecution,
+      appOptions: { env: process.env },
+      appVersion: "0.0.0-test",
+      configResult: {
+        config: {
+          features: { skill: false },
+          modelStream: { idleTimeoutMs: 0 },
+          network: {},
+          skillOverrides: {},
+          skills: { enabled: false, roots: [] },
+        },
+      },
+      fileSystemPort: createNodeFileSystemAdapter(),
+      imageProcessorPort: {},
+      logger: undefined,
+      modelFactory,
+      permissionService: new PermissionService(defaultPermissionConfig),
+      runtime: parentRuntime,
+      // 父会话开着子代理：生产的 runtimeConfig 恒带这一片（bootstrap 的 runtime-config.ts），
+      // child 靠工厂那一行 `subagents: { enabled: false }` 整片盖掉，不是继承到「没有这一片」。
+      runtimeConfig: { workingDirectory: tempRoot, subagents: { enabled: true } },
+      sessionId: parentSessionId,
+      sessionStore: await createSqliteSessionStore({ dbPath: ":memory:" }),
+      storageRoot: tempRoot,
+      workingDirectory: tempRoot,
+    } as unknown as ScriptWorkflowAgentRuntimeDeps;
+    return createScriptWorkflowAgentRuntime({
+      childSessionId: createSessionId("dwf-actor-no-nested-agent"),
+      ...(configOverrides === undefined ? {} : { configOverrides }),
+      deps,
+      request: { opts: {} } as never,
+      traceContext: createRootTraceContext({ sessionId: parentSessionId }),
+    });
+  }
+
+  function subagentsEnabled(runtime: AgentRuntime): boolean | undefined {
+    return (runtime as unknown as { config: { subagents?: { enabled?: boolean } } }).config
+      .subagents?.enabled;
+  }
+
+  it("legacy script workflow 子会话没有 Agent 工具", async () => {
+    const runtime = await childRuntimeWith();
+    expect(runtime.getToolRegistry().has("Agent")).toBe(false);
+    expect(subagentsEnabled(runtime)).toBe(false);
+    // 对照：普通工具面在，上一行不是因为什么工具都没注册。
+    expect(runtime.getToolRegistry().has("Read")).toBe(true);
+  });
+
+  // 与 create-app 的 actor 工厂同一组展开：工具面 + 权限面。
+  it("dwf actor 没有 Agent 工具", async () => {
+    const runtime = await childRuntimeWith({
+      workflowActor: { name: "reviewer", persona: "You review." },
+      ...workflowActorToolPolicy(),
+      ...workflowActorPermissionPolicy("yolo"),
+    });
+    expect(runtime.getToolRegistry().has("Agent")).toBe(false);
+    expect(subagentsEnabled(runtime)).toBe(false);
+    // 对照：普通工具面在，actor 拿到了本次覆盖之外的完整工具面，上一行不是恒真。
+    expect(runtime.getToolRegistry().has("Read")).toBe(true);
+  });
+
+  it("反向用例：覆盖里整片打开 subagents，Agent 工具就会出现", async () => {
+    const runtime = await childRuntimeWith({ subagents: { enabled: true } });
+    expect(runtime.getToolRegistry().has("Agent")).toBe(true);
   });
 });

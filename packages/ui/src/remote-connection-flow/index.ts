@@ -16,7 +16,9 @@ import {
   getSourceServerUpdateTarget,
   isSameSourceServerUpdateTarget,
   DEFAULT_REMOTE_ASSET_INSTALL_MODE,
+  REMOTE_WORKSPACE_DIRECTORY_UNRESPONSIVE_ERROR_CODE,
   resolveWorkspaceKey,
+  SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE,
   ZCODE_VERSION,
   type ConnectionProfile,
   type SourceServerRunningTask,
@@ -51,8 +53,16 @@ import { logger } from "@/logger.js";
 import {
   classifyRemoteConnectionError,
   formatRemoteConnectionError,
+  formatRemoteWorkspaceActionError,
+  getRemoteDevicePresentationInput,
+  resolveRemoteConnectionPresentation,
 } from "@/lib/remoteConnectionPresentation.js";
-import { runSourceServerUpdate } from "@/lib/sourceServerUpdateAction.js";
+import {
+  getSourceServerDowngradeConfirmation,
+  getSourceServerReinstallConfirmation,
+  resolveSourceServerReinstallAvailability,
+  runSourceServerUpdate,
+} from "@/lib/sourceServerUpdateAction.js";
 import { startUserAction, type UserActionHandle } from "@/lib/userActionTelemetry.js";
 import {
   useRemoteBoundaryAcknowledgement,
@@ -185,7 +195,15 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     null,
   );
   const [upgradeProfileId, setUpgradeProfileId] = useState<string | null>(null);
+  // Desktop 较旧时可显式切换的线路；与 upgradeProfileId 互斥，由同一份 Host 快照定位。
+  // Bug 原因：关闭向导、改选线路等重置点曾只清空 upgradeProfileId，项目入口以非升级失败
+  // 打开另一条线路时不会重新定位，旧线路的切换入口和更新日志会带过去。两者同属当前连接
+  // 意图，凡清空 upgradeProfileId 处必须同时清空它。
+  const [downgradeProfileId, setDowngradeProfileId] = useState<string | null>(null);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
+  // 本向导发起的更新所属的意图 epoch。确认身份也借 upgradeLoading 显示进行中，但它只是一次连接，
+  // 不是“向导持有的更新”；关闭是否等同收起只看这里（RDUX-10 例外）。
+  const ownedUpdateEpochRef = useRef<number | null>(null);
   const [pendingForceUpdate, setPendingForceUpdate] = useState<{
     tasks?: SourceServerRunningTask[];
   } | null>(null);
@@ -217,7 +235,10 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
   const pendingCompletionIntentRef = useRef<RemoteConnectionCompletionIntent>({});
   const [selectingDirectory, setSelectingDirectory] = useState(false);
   const selectingDirectoryRef = useRef(false);
-  const { connectionLogs, resetConnectionLogs } = useRemoteConnectionLogs(connectingRequestId);
+  const { connectionLogs, resetConnectionLogs, appendConnectionLog } =
+    useRemoteConnectionLogs(connectingRequestId);
+  // 连接成功后要打开的项目目录；有值时连接屏多一步“打开项目目录”。
+  const [workspaceStepPath, setWorkspaceStepPath] = useState<string>();
   const open = controlledOpen ?? uncontrolledOpen;
   const {
     kind,
@@ -287,10 +308,54 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
   // 不再各自手写订阅（§8.1.4 全部消费方收敛为统一 hook）。
   const { snapshot: sourceManagementSnapshot, applySnapshot: applySourceManagementSnapshot } =
     useSourceServerManagementSnapshot(sourceManagement, { enabled: open || minimizedRef.current });
+  // RDRI-01：重新安装按“重试”的同一规则定位线路。更新日志只在 Host 报告该线路正在更新时并入，
+  // 不新增需要在各重置点清空的向导状态。
+  const reinstallProfile = useMemo(() => {
+    if (!pendingRemoteTarget || pendingRemoteTarget.kind === "server") return undefined;
+    const profiles = (sourceManagementSnapshot?.profiles ?? []).filter(
+      (profile) => profile.lifecycleState !== "retired",
+    );
+    return (
+      profiles.find((profile) => profile.profileId === preferredProfileId) ??
+      profiles.find((profile) => profileMatchesRemoteTarget(profile, pendingRemoteTarget))
+    );
+  }, [pendingRemoteTarget, preferredProfileId, sourceManagementSnapshot]);
+  const reinstallUpdating = Boolean(
+    reinstallProfile &&
+    sourceManagementSnapshot?.states.some(
+      (state) => state.profileId === reinstallProfile.profileId && state.state === "updating",
+    ),
+  );
+  // 升级与切换远端互斥，二者都走 Host 更新链，向导展示同一线路的操作日志。
+  const updateProfileId =
+    upgradeProfileId ??
+    downgradeProfileId ??
+    (reinstallUpdating ? (reinstallProfile?.profileId ?? null) : null);
+  // 正在展示项目入口交接来的失败（未重新拨号）。
+  const showingInitialFailure =
+    !connectingRequestId && Boolean(initialFailure) && rawError === initialFailure?.message;
+  // Bug 原因（ZCT-2128112285624803328）：远端升级失败后从侧栏项目重开向导，向导只读交接日志；
+  // 侧栏入口不带日志，于是连接日志 0 行，失败阶段也推断不出，错误挂在“建立通道”下，像 SSH 连不上。
+  // 修复：交接没有日志时读 Host 该线路的最近日志（唯一 owner，规格允许重开后读取）；
+  // 线路沿用“重试”的定位规则。有进行中的更新时只展示更新日志，避免同一份日志出现两次。
+  const failureLogProfileId =
+    !updateProfileId && showingInitialFailure && !initialFailure?.logs?.length
+      ? (initialFailure?.profileId ?? reinstallProfile?.profileId ?? null)
+      : null;
+  const hostLogProfileId = updateProfileId ?? failureLogProfileId;
   const { logsByProfileId: sourceOperationLogs } = useSourceServerOperationLogs(
     sourceManagement,
-    upgradeProfileId ? [upgradeProfileId] : [],
+    hostLogProfileId ? [hostLogProfileId] : [],
   );
+  // R3 §6.3：更新是否处于可取消的本机阶段只读 Host 快照，Renderer 不按日志阶段自行推断。
+  const updateCancelable =
+    upgradeLoading &&
+    Boolean(
+      updateProfileId &&
+      sourceManagementSnapshot?.states.some(
+        (state) => state.profileId === updateProfileId && state.updateCancelable === true,
+      ),
+    );
   useEffect(() => {
     if (
       !open &&
@@ -344,18 +409,18 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     [recognizedSourceServerId, sourceManagementSnapshot],
   );
   const visibleConnectionLogs = useMemo(() => {
-    const updateLogs = upgradeProfileId ? (sourceOperationLogs[upgradeProfileId] ?? []) : [];
+    const hostLogs = hostLogProfileId ? (sourceOperationLogs[hostLogProfileId] ?? []) : [];
     return [
       ...(connectingRequestId
         ? connectionLogs
-        : rawError === initialFailure?.message
+        : showingInitialFailure
           ? (initialFailure?.logs ?? [])
           : []),
-      ...updateLogs.map((entry, index) => ({
+      ...hostLogs.map((entry, index) => ({
         id: `source-update-${entry.timestamp}-${entry.phase}-${index}`,
         level: entry.level,
         message: `[source-server:${entry.phase}] ${entry.message}${
-          entry.progress === undefined || entry.message.startsWith("upload progress:")
+          entry.progress === undefined || /^(?:upload|download) progress:/u.test(entry.message)
             ? ""
             : ` ${(entry.progress * 100).toFixed(1)}%`
         }`,
@@ -370,11 +435,11 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
   }, [
     connectionLogs,
     connectingRequestId,
+    hostLogProfileId,
     initialFailure,
-    rawError,
     locale,
+    showingInitialFailure,
     sourceOperationLogs,
-    upgradeProfileId,
   ]);
   const quickOpenDirectoryData = useMemo(() => {
     if (!recognizedSourceServerId || !sourceManagementSnapshot) {
@@ -453,6 +518,12 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     }
   };
 
+  /** 连接成功后由本 flow 打开指定目录时才有“打开项目目录”这一步；设备管理和交给调用方的完成没有。 */
+  const resolveWorkspaceStepPath = (path?: string) =>
+    completion !== "device-management" && !onConnectionReady && path?.trim()
+      ? path.trim()
+      : undefined;
+
   const resetFeedback = () => {
     setCancelled(false);
     setError("");
@@ -518,11 +589,14 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       updatePendingRemoteTarget(null);
       setPendingInstallConfirmation(null);
       setUpgradeProfileId(null);
+      setDowngradeProfileId(null);
       setUpgradeLoading(false);
       setRecognizedDeviceName(undefined);
       setRecognizedSourceServerId(undefined);
       setActiveProfileName(undefined);
       pendingCompletionIntentRef.current = {};
+      // Bug 原因：SSHDialog 常驻挂载，关闭时不清空会让下一次连接沿用上一次的“打开项目目录”这一步。
+      setWorkspaceStepPath(undefined);
       updateConnectingRequestId(null);
       if (!options?.keepOpen) applyOpenState(false);
     },
@@ -575,27 +649,44 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       setDiscardPending(false);
     }
   };
-  const handleCloseRequest = () =>
+  const handleCloseRequest = (beforeClose?: () => void) =>
     withConfirmedDiscard(() => {
+      beforeClose?.();
       const background = minimizedRef.current;
       closeDialog();
       onCancelled?.(background);
     });
+  // Bug 原因（ZCT-2116085848489570304）：更新进行中关闭向导只撤销本流程的意图，远端更新照常进行；
+  // 更新完成后既不重连也不打开原项目。本机停不了远端更新，所以对话框的关闭（标题栏、Esc、遮罩、
+  // 底部关闭）此时等同收起，保留原意图，完成后按后台完成提示继续。后台卡片的「取消」仍放弃意图。
+  // Bug 原因（同工单复审）：这里曾只看 upgradeLoading，确认身份也会置它，关闭被当成收起，确认返回后
+  // 在后台继续连接。只有本向导发起的更新才例外，确认身份中关闭仍撤销意图。
+  const handleDismissRequest = () => {
+    if (upgradeLoading && ownedUpdateEpochRef.current === entryEpochRef.current) {
+      minimizedRef.current = true;
+      applyOpenState(false);
+      return;
+    }
+    void handleCloseRequest();
+  };
 
   const updateRequiredServer = useCallback(
     async (
       profileId: string,
       target: Exclude<RemoteTarget, { kind: "server" }>,
+      allowDowngrade = false,
     ): Promise<boolean> => {
       if (!sourceManagement || upgradeLoading) return false;
       const epoch = entryEpochRef.current;
       const isCurrent = () => entryEpochRef.current === epoch;
+      ownedUpdateEpochRef.current = epoch;
       setUpgradeLoading(true);
       try {
         const next = await runSourceServerUpdate({
           management: sourceManagement,
           profileId,
           expectedTarget: getSourceServerUpdateTarget(target),
+          allowDowngrade,
           confirmForce: async () => {
             if (!isCurrent()) return false;
             // 清单只是确认的附加信息，读取失败不能绕过或替换 force=false 守卫。
@@ -625,6 +716,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
         };
         if (failure.code === "remote-target-changed") {
           setUpgradeProfileId(null);
+          setDowngradeProfileId(null);
           setErrorCode(undefined);
           setRawError(undefined);
           setError(intl.formatMessage({ id: "project.connectionUnavailable" }));
@@ -642,6 +734,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
         );
         return false;
       } finally {
+        if (ownedUpdateEpochRef.current === epoch) ownedUpdateEpochRef.current = null;
         if (isCurrent()) setUpgradeLoading(false);
       }
     },
@@ -669,6 +762,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       preferredDirectoryPath,
       options,
     };
+    setWorkspaceStepPath(resolveWorkspaceStepPath(preferredDirectoryPath));
 
     updatePendingRemoteTarget(nextTarget);
     setLoading(true);
@@ -680,6 +774,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     resetFeedback();
     resetConnectionLogs();
     setUpgradeProfileId(null);
+    setDowngradeProfileId(null);
     setCurrentStep("connecting");
     const trace = startUserAction({
       featureId: "workspace.remote.lifecycle",
@@ -810,6 +905,11 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
           // 目录提交开始后由项目 owner 接管 attachment；取消 UI 不能回收可能已提交成功的会话。
           // 失败仍由下面的 catch 回收或恢复目录选择，介绍等待阶段的取消则由 flow 负责。
           setConnectedSessionId(null);
+          // bind 不带连接日志；由 flow 记下“打开项目目录”这一步，连接屏据此显示进行中与失败。
+          appendConnectionLog(
+            "info",
+            `[source-server:workspace] Preparing ${preferredDirectoryPath}`,
+          );
           try {
             await onSelectProject(
               sessionId,
@@ -850,8 +950,34 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
               finishTrace((action) => action.cancel());
               return;
             }
+            const selectionCode =
+              selectionError && typeof selectionError === "object" && "code" in selectionError
+                ? String(selectionError.code)
+                : undefined;
+            if (selectionCode === REMOTE_WORKSPACE_DIRECTORY_UNRESPONSIVE_ERROR_CODE) {
+              // Bug 原因（R8）：远端读目录卡住时，目录浏览器也会读同一台机器的目录，退回浏览器只会
+              // 换个地方继续卡。留在连接屏，把“打开项目目录”标为失败并提供重试；本次临时
+              // attachment 交还，重试会重新连接并再次打开同一目录。
+              appendConnectionLog(
+                "error",
+                `[source-server:workspace] ${getErrorMessage(selectionError)}`,
+              );
+              if (!sessionsAtStart.has(sessionId)) await handleCancelSession(sessionId);
+              if (entryEpochRef.current !== operationEpoch) return;
+              setErrorCode(selectionCode);
+              setRawError(getErrorMessage(selectionError));
+              setError(
+                formatRemoteConnectionError({
+                  fallback: getErrorMessage(selectionError),
+                  reasonCode: selectionCode,
+                  formatMessage: intl.formatMessage,
+                }),
+              );
+              finishTrace((action) => action.fail({ failureStage: "remote_connect" }));
+              return;
+            }
             // 历史目录可能已被删除或权限变化；保留连接并回退目录浏览器，不能把快速入口变成死路。
-            setError(getErrorMessage(selectionError));
+            setError(formatRemoteWorkspaceActionError(selectionError, intl.formatMessage));
           }
         }
         const completionState = getRemoteConnectionCompletionDialogState("success", {
@@ -996,21 +1122,19 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       const profileId = findSourceServerUpgradeProfileId(snapshot, target, failedProfileId);
       setUpgradeProfileId(profileId);
       if (!profileId) {
-        const controllerUpdate = snapshot.states.some(
-          (state) =>
-            state.state === "needs-upgrade" &&
-            state.upgradeTarget === "controller" &&
-            snapshot.profiles.some(
-              (profile) =>
-                profile.profileId === state.profileId &&
-                (!failedProfileId || profile.profileId === failedProfileId) &&
-                profileMatchesRemoteTarget(profile, target),
-            ),
+        const controllerProfileId = findSourceServerUpgradeProfileId(
+          snapshot,
+          target,
+          failedProfileId,
+          "controller",
         );
-        if (controllerUpdate) return;
+        setDowngradeProfileId(controllerProfileId);
+        if (controllerProfileId) return;
         throw new Error(intl.formatMessage({ id: "project.connectionUnavailable" }));
       }
       if (automaticServerUpdateAttempted) return;
+      // 远端被旧版 Desktop 显式切回时，自动升级会直接推翻对方的选择；改由用户点击「更新远端」确认。
+      if (snapshot.states.find((state) => state.profileId === profileId)?.downgradedFrom) return;
       // 原项目交接曾只展示 initialFailure，绕过普通连接的自动更新。两种入口共用同一受保护
       // 更新链与意图 epoch：取消后不得恢复旧项目，更新后的连接也不得形成自动更新循环。
       if (!(await updateRequiredServer(profileId, target)) || !isCurrent()) return;
@@ -1027,6 +1151,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       // 快照失败后只清空 Profile 会留下无效的“更新远端”按钮；清除旧升级错误，
       // 展示真实失败并沿用显式重试，重新连接后再由 Host 快照确认是否需要更新。
       setUpgradeProfileId(null);
+      setDowngradeProfileId(null);
       setErrorCode(undefined);
       setRawError(getErrorMessage(cause));
       setError(getErrorMessage(cause));
@@ -1114,7 +1239,20 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     setCancelled(true);
   }, [closeDialog, completion, onCancelled]);
 
-  const handleCancelConnection = useCallback(() => {
+  // 向导持有的更新在本机阶段可取消（R3 §6.3），是否取消以 Host 返回为准；远端阶段 Host 不取消。
+  // 必须在撤销 epoch 之前调用：归属按当前 epoch 判断，其他入口发起的更新不受向导取消影响。
+  const cancelOwnedSourceUpdate = useCallback(async (): Promise<boolean> => {
+    if (!sourceManagement || !updateProfileId) return false;
+    if (ownedUpdateEpochRef.current !== entryEpochRef.current) return false;
+    try {
+      return (await sourceManagement.cancelSourceUpdate(updateProfileId)).canceled;
+    } catch (error) {
+      logger.warn("[remote-connection] 取消远端服务更新失败", error);
+      return false;
+    }
+  }, [sourceManagement, updateProfileId]);
+
+  const abandonConnection = useCallback(() => {
     if (completion === "device-management" && onCancelled) {
       const background = minimizedRef.current;
       closeDialog();
@@ -1147,6 +1285,19 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     onCancelled,
     updateConnectingRequestId,
   ]);
+
+  const handleCancelConnection = useCallback(() => {
+    if (!updateCancelable) {
+      abandonConnection();
+      return;
+    }
+    // Host 进入远端阶段时同步去掉可取消标记，快照稍后才到。以 Host 的取消结果为准：未取消就保持
+    // 更新中，更新完成后照常继续原意图，按钮随下一份快照禁用。
+    const epoch = entryEpochRef.current;
+    void cancelOwnedSourceUpdate().then((canceled) => {
+      if (canceled && entryEpochRef.current === epoch) abandonConnection();
+    });
+  }, [abandonConnection, cancelOwnedSourceUpdate, updateCancelable]);
 
   const handleStartPendingRemoteConnection = useCallback(
     (automaticServerUpdateAttempted = false) => {
@@ -1185,6 +1336,93 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     handleStartPendingRemoteConnection,
     pendingRemoteTarget,
     upgradeProfileId,
+    updateRequiredServer,
+  ]);
+
+  const handleDowngradeServer = useCallback(async () => {
+    if (!downgradeProfileId || !pendingRemoteTarget || pendingRemoteTarget.kind === "server")
+      return;
+    const state = sourceManagementSnapshot?.states.find(
+      (candidate) => candidate.profileId === downgradeProfileId,
+    );
+    if (!state) return;
+    const epoch = entryEpochRef.current;
+    const confirmed = await confirmDialog(
+      getSourceServerDowngradeConfirmation(state, intl.formatMessage),
+    );
+    // 确认框打开期间用户可能已取消或改选目标，旧确认不能再发起降级。
+    if (!confirmed || entryEpochRef.current !== epoch) return;
+    if (await updateRequiredServer(downgradeProfileId, pendingRemoteTarget, true)) {
+      handleStartPendingRemoteConnection(true);
+    }
+  }, [
+    confirmDialog,
+    downgradeProfileId,
+    handleStartPendingRemoteConnection,
+    intl,
+    pendingRemoteTarget,
+    sourceManagementSnapshot,
+    updateRequiredServer,
+  ]);
+
+  const reinstallServer = reinstallProfile?.sourceServerId
+    ? sourceManagementSnapshot?.servers.find(
+        (server) => server.sourceServerId === reinstallProfile.sourceServerId,
+      )
+    : undefined;
+  // Bug 原因（CR-01）：这里曾固定 deviceBusy=false 且只看 visible。设备卡或另一窗口正在更新/重启同一设备时，
+  // 过时的失败页仍可再发 updateSource；Host 允许更新并存，会真的再跑一次安装。
+  // 设备是否忙改读 Host 管理快照，与设备卡同一投影（更新中、重启、其他入口连接中均为“连接中”）；
+  // 按 RDRI-01，此时失败页不提供入口。入口只在失败面板渲染，状态仍按“连接失败”判断。
+  const reinstallDeviceBusy =
+    Boolean(reinstallProfile) &&
+    resolveRemoteConnectionPresentation(
+      reinstallProfile?.sourceServerId
+        ? getRemoteDevicePresentationInput(
+            sourceManagementSnapshot,
+            reinstallProfile.sourceServerId,
+          )
+        : (sourceManagementSnapshot?.states.find(
+            (state) => state.profileId === reinstallProfile?.profileId,
+          ) ?? {}),
+    ).status === "connecting";
+  const reinstallAvailability = resolveSourceServerReinstallAvailability({
+    status: "failed",
+    deviceBusy: reinstallDeviceBusy,
+    installState: reinstallServer?.installState,
+    lastSeenVersion: reinstallServer?.lastSeenVersion,
+    localVersion: ZCODE_VERSION,
+  });
+  const reinstallAvailable =
+    Boolean(reinstallProfile) && reinstallAvailability.visible && reinstallAvailability.enabled;
+
+  const handleReinstallServer = useCallback(async () => {
+    if (!reinstallProfile || !pendingRemoteTarget || pendingRemoteTarget.kind === "server") return;
+    const epoch = entryEpochRef.current;
+    const confirmed = await confirmDialog(
+      getSourceServerReinstallConfirmation({
+        source:
+          recognizedDeviceName ??
+          activeProfileName ??
+          formatRemoteLinkRailTarget(pendingRemoteTarget),
+        version: ZCODE_VERSION,
+        formatMessage: intl.formatMessage,
+      }),
+    );
+    // 确认框打开期间用户可能已取消或改选目标，旧确认不能再发起重装。
+    if (!confirmed || entryEpochRef.current !== epoch) return;
+    // 复用更新链：运行中任务守卫与强制确认沿用更新；成功后按更新后的规则继续原连接，不再触发自动更新。
+    if (await updateRequiredServer(reinstallProfile.profileId, pendingRemoteTarget)) {
+      handleStartPendingRemoteConnection(true);
+    }
+  }, [
+    activeProfileName,
+    confirmDialog,
+    handleStartPendingRemoteConnection,
+    intl,
+    pendingRemoteTarget,
+    recognizedDeviceName,
+    reinstallProfile,
     updateRequiredServer,
   ]);
 
@@ -1243,13 +1481,14 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
           setCurrentStep(failureState.step);
           updateConnectingRequestId(null);
         }
-        setError(getErrorMessage(selectionError));
+        setError(formatRemoteWorkspaceActionError(selectionError, intl.formatMessage));
       } finally {
         if (entryEpochRef.current === epoch) resetDirectorySelectionState();
       }
     },
     [
       connectedSessionId,
+      intl,
       localWorkspacePath,
       onSelectProject,
       resetDirectorySelectionState,
@@ -1296,6 +1535,11 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       setServerToken(target.token ?? "");
     }
     setCurrentStep("connecting");
+    setWorkspaceStepPath(
+      resolveWorkspaceStepPath(
+        pendingCompletionIntentRef.current.preferredDirectoryPath ?? preferredDirectoryPath,
+      ),
+    );
     setErrorCode(initialFailure.code);
     setRawError(initialFailure.message);
     setError(
@@ -1332,8 +1576,11 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     resetFeedback();
     setPendingInstallConfirmation(null);
     setUpgradeProfileId(null);
+    setDowngradeProfileId(null);
     // 凭据缺失时也保留目录意图，不能等真正拨号才记录。
     pendingCompletionIntentRef.current = { preferredDirectoryPath, options: selectOptions };
+    // Bug 原因：下面在拨号前就进入连接屏（读取或补凭据），阶段数必须同时按本次目录意图计算。
+    setWorkspaceStepPath(resolveWorkspaceStepPath(preferredDirectoryPath));
     setDirectoryPath("");
     setActiveProfileName(profile.displayName);
     setRecognizedSourceServerId(profile.sourceServerId);
@@ -1638,9 +1885,13 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       return;
     }
 
-    void handleCloseRequest();
+    handleDismissRequest();
   };
 
+  // Bug 原因（ZCT-2116085848489570304 复审）：更新由其他入口发起时，Host 拒绝本次连接
+  // （source-server-update-in-progress，R3 §6.3）。它是等待点，但副题与后台卡片只看 error 是否为空，
+  // 显示成“连接失败”。等待点按“正在更新远端服务”展示，卡片按等待处理，与连接屏的状态一致。
+  const waitingForSourceUpdate = errorCode === SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE;
   const stepCopy = getRemoteWizardStepCopy(intl, currentStep, kind, {
     lineName:
       activeProfileName ??
@@ -1648,7 +1899,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
     deviceName: recognizedDeviceName,
     connectionReady: Boolean(connectedSessionId) && !error,
     hasError: Boolean(error),
-    updating: upgradeLoading,
+    updating: upgradeLoading || waitingForSourceUpdate,
     cancelled,
   });
 
@@ -1751,7 +2002,8 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       },
       onClose: () => {
         // Bugfix: 关闭和收起的语义不同。关闭仍走确认和取消逻辑，避免已连接但未选目录的 session 泄漏。
-        void handleCloseRequest();
+        // 更新进行中例外，见 handleDismissRequest。
+        handleDismissRequest();
       },
     } satisfies ComponentProps<typeof RemoteConnectionWizardHeader>,
     minimizedProgress:
@@ -1763,19 +2015,27 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
             target: displayTarget,
             name: recognizedDeviceName ?? activeProfileName,
             logs: visibleConnectionLogs,
-            error: errorCode === "credentials-required" ? "" : error,
-            reason: error
-              ? intl.formatMessage({
-                  id: classifyRemoteConnectionError({
-                    errorCode,
-                    target: pendingRemoteTarget ?? undefined,
-                  }).reasonId,
-                })
-              : "",
+            ...(workspaceStepPath ? { workspacePath: workspaceStepPath } : {}),
+            // Bug 原因（ZCT-2116085848489570304）：更新进行中 error 仍是触发更新的需升级错误，
+            // 卡片据此显示“连接失败”。连接屏由 upgradeLoading 覆盖该错误，卡片也按进行中展示。
+            error:
+              upgradeLoading || waitingForSourceUpdate || errorCode === "credentials-required"
+                ? ""
+                : error,
+            reason:
+              error && !upgradeLoading
+                ? intl.formatMessage({
+                    id: classifyRemoteConnectionError({
+                      errorCode,
+                      target: pendingRemoteTarget ?? undefined,
+                    }).reasonId,
+                  })
+                : "",
             waiting:
               aliasCredentialsPending ||
               Boolean(pendingInstallConfirmation) ||
               Boolean(pendingForceUpdate) ||
+              waitingForSourceUpdate ||
               errorCode === "credentials-required",
             ready: backgroundReady,
             sourceServerId: recognizedSourceServerId ?? preferredSourceServerId,
@@ -1788,7 +2048,9 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
                   profileMatchesRemoteTarget(profile, pendingRemoteTarget),
               )?.profileId,
             onCancel: () => {
-              if (entryEpochRef.current === directoryEpoch) void handleCloseRequest();
+              // 确认放弃后才取消本机阶段的更新；远端阶段只放弃原意图（R3 §6.3）。
+              if (entryEpochRef.current === directoryEpoch)
+                void handleCloseRequest(() => void cancelOwnedSourceUpdate());
             },
             onResume: () => {
               if (
@@ -1970,9 +2232,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       backToDevicesLabel: addingDevice
         ? intl.formatMessage({ id: "settings.source.newConnection" })
         : undefined,
-      onClose: () => {
-        void handleCloseRequest();
-      },
+      onClose: handleDismissRequest,
       onBackToDevices: () => {
         closeDialog({ keepOpen: true });
         // 返回列表不是重开同一外部入口，不能立即再次消费仍在 props 中的偏好。
@@ -2040,10 +2300,29 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       loading: loading || upgradeLoading,
       upgradeRequired: Boolean(upgradeProfileId),
       upgradeLoading: upgradeLoading && !pendingForceUpdate,
+      updateCancelable: updateCancelable && !pendingForceUpdate,
       onUpgrade: () => {
         void handleUpgradeRequiredServer();
       },
-      connectionReady: Boolean(connectedSessionId) && !error,
+      downgradedFrom: sourceManagementSnapshot?.states.find(
+        (state) => state.profileId === upgradeProfileId,
+      )?.downgradedFrom,
+      downgradeVersion: sourceManagementSnapshot?.states.find(
+        (state) => state.profileId === downgradeProfileId,
+      )?.currentVersion,
+      onDowngrade: downgradeProfileId
+        ? () => {
+            void handleDowngradeServer();
+          }
+        : undefined,
+      onReinstall: reinstallAvailable
+        ? () => {
+            void handleReinstallServer();
+          }
+        : undefined,
+      // 带项目目录时，设备连上不算完成；成功打开目录后向导直接关闭，连接屏不会显示全部完成。
+      connectionReady: Boolean(connectedSessionId) && !error && !workspaceStepPath,
+      workspacePath: workspaceStepPath,
       onContinueToDirectory: () => setCurrentStep("directory"),
       target: pendingRemoteTarget,
       recognizedDeviceName: recognizedDeviceName,
@@ -2139,14 +2418,7 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
       },
       services: directoryBrowserServices,
       remoteTarget: pendingRemoteTarget,
-      localSkillSyncService: baseServices.skillSyncService,
-      remoteSkillSyncService: directoryBrowserServices?.skillSyncService ?? null,
-      localMcpSyncService: baseServices.mcpSyncService,
-      remoteMcpSyncService: directoryBrowserServices?.mcpSyncService ?? null,
-      localPluginSyncService: baseServices.pluginSyncService,
-      remotePluginSyncService: directoryBrowserServices?.pluginSyncService ?? null,
-      localZCodeAgentService: baseServices.zcodeAgentService,
-      remoteZCodeAgentService: directoryBrowserServices?.zcodeAgentService ?? null,
+      sourceServerId: recognizedSourceServerId,
       localWorkspacePath: localWorkspacePath,
       selecting: selectingDirectory,
       onSelect: (path) => {
@@ -2162,9 +2434,6 @@ export function useRemoteConnectionFlow(options: RemoteConnectionFlowOptions) {
         // 只释放未绑定项目的临时 attachment；Host 的设备连接独立保留。
         if (!selectingDirectoryRef.current) closeDialog();
       },
-      onSkillsSynced: async () => undefined,
-      onMcpSynced: async () => undefined,
-      onPluginsSynced: async () => undefined,
       deviceName: recognizedDeviceName,
       profileName: activeProfileName,
       deviceVersion: recognizedServer?.lastSeenVersion,

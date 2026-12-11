@@ -11,6 +11,7 @@ import {
   HostMessageTypes,
   localTaskApiTaskModes,
   modelSelectionSchema,
+  type LocalTaskApiHttpOp,
   type LocalTaskApiRequestOp,
   type ModelSelection,
 } from "@zcode/shared";
@@ -31,6 +32,7 @@ import {
   handleSetModelRoute,
   type LocalTaskApiModelRouteDeps,
 } from "./localTaskApiModelRoutes.js";
+import { createLocalTaskApiReclaimer } from "./localTaskApiReclaim.js";
 import {
   createLocalTaskApiWorkspaceOpener,
   type EnsureWorkspaceReadyResult,
@@ -91,9 +93,11 @@ export async function readLocalTaskApiConfig(
   return { enabled: true, port, token };
 }
 
+type LocalTaskApiHost = { postMessage: (message: unknown) => void };
+
 export interface LocalTaskApiDispatcherDeps {
   /** 按本地 workspacePath 找拥有它的窗口 Host；找不到返回 null。 */
-  resolveHost: (workspacePath: string) => { postMessage: (message: unknown) => void } | null;
+  resolveHost: (workspacePath: string) => LocalTaskApiHost | null;
   /** 注入后：workspace 未打开时先自动打开并有界等待 Host 注册（同 workspace 并发去重）。 */
   ensureWorkspaceReady?: (
     workspacePath: string,
@@ -101,12 +105,14 @@ export interface LocalTaskApiDispatcherDeps {
   ) => Promise<EnsureWorkspaceReadyResult>;
   timeoutMs?: number;
   logger?: { warn: (...args: unknown[]) => void };
+  /** 注入后启用自动打开 workspace 的空闲回收（FR-021，localTaskApiReclaim.ts）。 */
+  reclaim?: { viewedTaskIds: () => string[]; idleMs?: number };
 }
 
 interface PendingLocalTaskApiRequest {
   resolve: (result: { status: number; body: unknown }) => void;
   timer: ReturnType<typeof setTimeout>;
-  host: { postMessage: (message: unknown) => void };
+  host: LocalTaskApiHost;
 }
 
 export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
@@ -123,9 +129,20 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
     entry.resolve(result);
   }
 
+  const reclaimer = deps.reclaim
+    ? createLocalTaskApiReclaimer<LocalTaskApiHost>({
+        resolveHost: deps.resolveHost,
+        sendReclaim: (host, workspacePath, viewedTaskIds) =>
+          postToHost(host, randomUUID(), { kind: "reclaim", workspacePath, viewedTaskIds }),
+        viewedTaskIds: deps.reclaim.viewedTaskIds,
+        ...(deps.reclaim.idleMs !== undefined ? { idleMs: deps.reclaim.idleMs } : {}),
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      })
+    : null;
+
   async function dispatch(
     workspacePath: string,
-    op: LocalTaskApiRequestOp,
+    op: LocalTaskApiHttpOp,
   ): Promise<{ status: number; body: unknown }> {
     // requestId 先生成：open 等待期的 warn 日志用它关联（与 dispatch failed 同口径）。
     const requestId = randomUUID();
@@ -136,11 +153,26 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
       const ready = await deps.ensureWorkspaceReady(workspacePath, requestId);
       if (ready.kind !== "ready") return { status: ready.status, body: ready.body };
       host = ready.host;
+      if (ready.autoOpened) reclaimer?.markAutoOpened(workspacePath, host);
     }
     if (!host) {
       return { status: 409, body: { error: "workspace_not_open" } };
     }
-    return await new Promise<{ status: number; body: unknown }>((resolve) => {
+    // 空闲计时从派发与应答两端各重置一次：长轮询期间与刚应答完都不算空闲。
+    reclaimer?.noteRequest(workspacePath);
+    try {
+      return await postToHost(host, requestId, op);
+    } finally {
+      reclaimer?.noteRequest(workspacePath);
+    }
+  }
+
+  function postToHost(
+    host: LocalTaskApiHost,
+    requestId: string,
+    op: LocalTaskApiRequestOp,
+  ): Promise<{ status: number; body: unknown }> {
+    return new Promise<{ status: number; body: unknown }>((resolve) => {
       const timer = setTimeout(() => {
         pending.delete(requestId);
         deps.logger?.warn(`[local-task-api] dispatch failed request=${requestId} reason=timeout`);
@@ -203,14 +235,19 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
     return matched.length;
   }
 
-  return { dispatch, resolveLocalTaskApiResponse, settleRequestsForHost };
+  /** 标签或窗口变化后复查自动打开标记（Main 在 SyncWindowTabs 与窗口关闭时调用）。 */
+  function syncOpenWorkspaces(): void {
+    reclaimer?.syncOpenWorkspaces();
+  }
+
+  return { dispatch, resolveLocalTaskApiResponse, settleRequestsForHost, syncOpenWorkspaces };
 }
 
 export interface LocalTaskApiDeps {
   readConfig?: () => Promise<LocalTaskApiConfig | null | "invalid">;
   /** 开关文件绝对路径；权限检查 stat 用。缺省为 getAppConfigDir() 下的默认文件。 */
   configPath?: string;
-  resolveHost: (workspacePath: string) => { postMessage: (message: unknown) => void } | null;
+  resolveHost: (workspacePath: string) => LocalTaskApiHost | null;
   /** workspace 未打开时的自动打开（与 deep link 同链路）；缺省维持 409 workspace_not_open。 */
   openWorkspace?: (workspacePath: string) => LocalTaskApiOpenWorkspaceResult;
   /** 自动打开后等待 Host 注册的总时限，默认 30s；测试可注入小值。 */
@@ -219,6 +256,8 @@ export interface LocalTaskApiDeps {
   workspaceOpenPollMs?: number;
   /** 等待期间重发 openWorkspace 的间隔，默认 2000ms；测试可注入小值。 */
   workspaceOpenReopenEveryMs?: number;
+  /** 空闲回收判定时可见且未最小化窗口的激活任务（collectViewedTaskIds）；缺省视为无人查看。 */
+  viewedTaskIds?: () => string[];
   zcodeVersion: string;
   logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
 }
@@ -248,6 +287,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
     resolveHost: deps.resolveHost,
     ensureWorkspaceReady: workspaceOpener.ensureWorkspaceReady,
     logger: deps.logger,
+    reclaim: { viewedTaskIds: deps.viewedTaskIds ?? (() => []) },
   });
   setLocalTaskApiDispatcher(dispatcher);
 
@@ -325,7 +365,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
   async function dispatchOp(
     res: ServerResponse,
     workspacePath: string,
-    op: LocalTaskApiRequestOp,
+    op: LocalTaskApiHttpOp,
     options?: { rememberTask?: { taskId: string; workspacePath: string } },
   ): Promise<void> {
     try {
@@ -587,7 +627,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
         sendJson(res, duplicate.status, duplicate.body);
         return;
       }
-      const op: LocalTaskApiRequestOp = {
+      const op: LocalTaskApiHttpOp = {
         kind: "create",
         workspacePath,
         prompt,
@@ -711,7 +751,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
     const workspacePath = resolveTaskWorkspace(res, taskId, providedWorkspace);
     if (workspacePath === null) return;
     const wasOwned = taskWorkspaceByTaskId.has(taskId);
-    const op: LocalTaskApiRequestOp = {
+    const op: LocalTaskApiHttpOp = {
       kind: "send",
       workspacePath,
       taskId,
@@ -811,6 +851,11 @@ export function resolveLocalTaskApiResponse(message: {
   body: unknown;
 }): void {
   registeredDispatcher?.resolveLocalTaskApiResponse(message);
+}
+
+/** 标签或窗口变化后由 Main 调：复查自动打开标记，标签已关的清除（FR-021）。 */
+export function syncLocalTaskApiOpenWorkspaces(): void {
+  registeredDispatcher?.syncOpenWorkspaces();
 }
 
 /** Host 进程退出时由 desktopHostProcess 调：立即结清该 Host 的在飞请求，不等 300s 兜底。 */

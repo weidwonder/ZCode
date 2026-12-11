@@ -550,6 +550,9 @@ describe("FillWorkflowHole — handler", () => {
     );
     expect(output.diagnostics).toEqual([]);
     expect(output.response).toContain("joined run dwfrun-1");
+    // main 没有 TaskOutput（07-subagent.md「ZCode 当前实现」）：只劝阻轮询，不点名它。
+    expect(output.response).toContain("Do not poll the run");
+    expect(output.response).not.toContain("TaskOutput");
     expect(output.response).toContain("决定分组");
     expect(output.response).toContain("判定, 复核");
     expect(output.response).toContain(`${join(WORKFLOW_DRAFTS_DIR, "ok.dwf.ts")}`);
@@ -641,6 +644,19 @@ describe("FillWorkflowHole — owner rule", () => {
     expect(outcome.brokerRequests).toHaveLength(0);
     expect(outcome.result.success).toBe(true);
     expect(fills).toHaveLength(1);
+  });
+
+  // 别的进程的 run：批准之后端口也够不着它的引擎，所以窗不能开（launch.md「Approval」）。
+  it("refuses a run live in another process before any window", async () => {
+    const { port, fills } = stubRunPort({
+      snapshot: { parentSessionId: "sess_someone-else", liveInThisProcess: false },
+    });
+    const outcome = await runThroughExecutor({ name: "fill-other-process", port });
+    expect(outcome.permissionRequested).toHaveLength(0);
+    expect(outcome.result.success).toBe(false);
+    expect(outcome.result.error?.message).toContain("hole_not_waiting");
+    expect(outcome.result.error?.message).toContain("the session that started it");
+    expect(fills).toHaveLength(0);
   });
 
   it("asks for another session's run, with the hole facts in the input and the session always-allow option", async () => {

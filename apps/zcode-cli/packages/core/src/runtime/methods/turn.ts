@@ -1,7 +1,23 @@
-import { beginLocalTurnPreparation, type LocalTtftDetail } from "@zcode/contracts";
+import { settleTurnFileChanges } from "./workspace-checkpoint-persistence.js";
+import {
+  PLUGIN_DISCOVERY_INPUT,
+  beginLocalTurnPreparation,
+  type LocalTtftDetail,
+} from "@zcode/contracts";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
+import {
+  buildLifecycleHookContextEntry,
+  commitPendingSessionStartContext,
+  stageSessionStartContext,
+} from "./hooks.js";
+import { refreshWorkspaceTrustAdmission } from "./mcp.js";
 import { withConversationQuotes } from "../helpers/conversation-quotes.js";
-import { ensureGroupTaskPermissionScope } from "./input-intent-persistence.js";
+import {
+  ensureGroupTaskPermissionScope,
+  readFirstMessageAttribution,
+  telemetryInputOrigin,
+  TELEMETRY_INPUT_ORIGIN_ATTRIBUTE,
+} from "./input-intent-persistence.js";
 import { prepareOffPeakTurn } from "../off-peak/runtime.js";
 import {
   CoreErrorType,
@@ -15,7 +31,6 @@ import {
   runWithContextAsync,
   traceContextToLogContext,
   TurnMachineImpl,
-  formatLocalIsoDate,
 } from "../deps.js";
 import type {
   HookRunResult,
@@ -34,9 +49,9 @@ import {
   createTurnAbortScope,
   throwIfTurnAborted,
   createTurnFailureError,
+  isExternalTurnFault,
   isTurnCancellationError,
   appendTurnOutcomeEvent,
-  buildDateChangeReminderBody,
   buildRuntimeUserEntriesFromTurn,
   buildUserContentFromTurn,
   logResolvedTurnAttachments,
@@ -50,8 +65,9 @@ import type { AgentRuntimeInternal } from "../internal.js";
 import { createRuntimeCommandId } from "../command-queue.js";
 import type { PromptRuntimeCommand } from "../command-queue.js";
 import { enqueueCancellableRuntimeCommand } from "./runtime-command-submit.js";
-import { buildReferencedSessionContextReminderBody } from "../../session-context/read-session-context.js";
+import { buildReferencedSessionContextReminderBody } from "../../session-context/references.js";
 import { runRegularTurnLoop } from "./turn-loop.js";
+import { appendInterruptMarker } from "./interrupt-marker.js";
 import {
   maybeStartDeferredSessionTitleGeneration,
   maybeStartSessionTitleGeneration,
@@ -156,12 +172,17 @@ export async function executeTurnCommand(
       )
     : undefined;
   const admittedOutputStyle = this.config.outputStyle;
-  const compactInstructions = parseCompactCommand(input);
-  const rewindCommand = parseRewindCommand(input);
+  // Only an already-resolved text intent suppresses legacy slash parsing. The standalone
+  // CLI also adds a sendText intent to freeze its model, before raw slash interpretation.
+  const typedText =
+    options?.intent?.inputSyntax === "resolved" && options.intent.kind === "sendText";
+  const compactInstructions = typedText ? null : parseCompactCommand(input);
+  const rewindCommand = typedText ? null : parseRewindCommand(input);
   const turnId = startReservation?.turnId ?? createTurnId();
   const queryId = options?.queryId ?? (options?.inputId as QueryId | undefined) ?? createQueryId();
   const displayInput = options?.displayInput ?? input;
-  const turnTraceContext =
+  const inputOrigin = telemetryInputOrigin(options?.intent, options?.traceContext?.attributes);
+  const baseTurnTraceContext =
     startReservation?.traceContext ??
     createChildTraceContext(options?.traceContext ?? this.rootTraceContext, {
       queryId,
@@ -171,6 +192,15 @@ export async function executeTurnCommand(
         turnNumber: this.turnNumber,
       },
     });
+  const turnTraceContext = inputOrigin
+    ? {
+        ...baseTurnTraceContext,
+        attributes: {
+          ...baseTurnTraceContext.attributes,
+          [TELEMETRY_INPUT_ORIGIN_ATTRIBUTE]: inputOrigin,
+        },
+      }
+    : baseTurnTraceContext;
   const traceId = turnTraceContext.traceId;
   const turnStartedAtMs = Date.now();
   const targetRunInputID = options?.inputId ?? String(turnId);
@@ -405,10 +435,8 @@ export async function executeTurnCommand(
           admittedModel,
         );
         completeTurnPhase("session_start_hooks", phaseStartedAt);
-        this.injectHookAdditionalContextIntoMessageHistory(
-          HookEventName.SessionStart,
-          sessionStartHookResult.additionalContexts,
-        );
+        // 首轮会话行还没创建，结果先放进待写槽，会话写库后再提交（见下方 session_persistence）。
+        stageSessionStartContext(this, sessionStartHookResult.additionalContexts);
       }
 
       if (compactInstructions !== null) {
@@ -460,6 +488,10 @@ export async function executeTurnCommand(
       turnMachine = new TurnMachineImpl(turnMachine.start());
       phaseStartedAt = startTurnPhase("session_persistence");
       await this.ensureSessionPersisted(displayInput, turnTraceContext);
+      // SessionStart（startup / resume / fork）的上下文写在本轮输入之前。
+      // 修复原因：以前只写内存，冷恢复后丢失，请求前缀改变、缓存失效。
+      await commitPendingSessionStartContext(this, turnTraceContext);
+      await this.persistPendingWorktreeCreationTimeline(turnTraceContext);
       await ensureGroupTaskPermissionScope(this.sessionStore, this.sessionId, options?.intent);
       // execution-scoped 临时 Provider（例如闲时任务）拥有本轮自己的模型，不改写
       // Session Selection；普通 Submission 才在真正开跑时应用其原子选择。
@@ -489,9 +521,24 @@ export async function executeTurnCommand(
       // workspace checkpoint 挂在 user messageId 上；先生成 id 再发 TurnStarted，
       // v4 投影才能用 turn rowId 找回该轮文件 checkpoint，避免摘要有计数但展开查空。
       const attachmentMetas = summarizeTurnAttachmentsForEvent(attachments);
+      const isFirstMessage = await readFirstMessageAttribution(
+        this.sessionStore,
+        this.sessionId,
+        options?.intent?.queueItemId ?? options?.inputId,
+        this.turnNumber,
+      ).catch((error: unknown) => {
+        this.logger?.warn("First message telemetry attribution unavailable", {
+          ...traceContextToLogContext(turnTraceContext),
+          event: "telemetry.first_message.unavailable",
+          module: "core.runtime",
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      });
       const turnStartedEvent = this.createEvent(
         SessionEventType.TurnStarted,
         {
+          isFirstMessage,
           executionStartedAt,
           turnNumber: this.turnNumber,
           input: displayInput,
@@ -508,6 +555,7 @@ export async function executeTurnCommand(
           foregroundExecutionId: this.activeForegroundExecution?.foregroundExecutionId,
           queryId,
           inputSource: options?.inputSource,
+          ...(inputOrigin ? { inputOrigin } : {}),
           inputVisibility: options?.inputVisibility,
           originMeta: options?.originMeta,
           ...(options?.epilogueStart === undefined ? {} : { epilogueStart: options.epilogueStart }),
@@ -605,18 +653,21 @@ export async function executeTurnCommand(
             projection,
           };
         }
-        this.injectHookAdditionalContextIntoMessageHistory(
+        // UserPromptSubmit 的上下文交给本轮第一次输入附件收集，排在 prompt 之后、输入附件批次末尾；
+        // rewind / retry 切到这条 prompt 时一起删除，不会重复。
+        const userPromptHookContext = buildLifecycleHookContextEntry(
           HookEventName.UserPromptSubmit,
           userPromptHookResult.additionalContexts,
         );
         injectReferencedSessionContextReminderIntoMessageHistory.call(this, input, options);
         // 话题原文由标准文本附件按需读取，可信来源归档不能再次生成隐藏上下文。
-        injectDateChangeReminderIntoMessageHistory.call(this);
         const resolvedAttachments = await resolveTurnAttachments(attachments, {
           abortSignal: turnAbortSignal,
           artifactStore: this.artifactStore,
           fileSystemPort: this.fileSystemPort,
           imageProcessorPort: this.imageProcessorPort,
+          logger: this.logger,
+          pdfDocumentPort: this.pdfDocumentPort,
           sessionId: this.sessionId,
           traceContext: turnTraceContext,
           turnId,
@@ -700,10 +751,23 @@ export async function executeTurnCommand(
               resolvedAttachments,
               {
                 browserAmbientContext: options?.browserAmbientContext,
+                genUiContext: options?.intent?.genUiContext,
+                // 设计模式能力信号只认 Host 在 v4 命令里可信注入的 intent.inputOrigin，不用 trace 属性兜底：
+                // 旧版 session/send（Bot 带附件时的回退路径）没有 intent.inputOrigin，也没有 Bot clientId，
+                // 将来即使有人往 trace 里写 telemetry.inputOrigin，也不会对 IM 用户声明设计模式。
+                ...(options?.intent?.inputOrigin
+                  ? { inputOrigin: options.intent.inputOrigin }
+                  : {}),
+                ...(options?.intent?.clientId ? { inputClientId: options.intent.clientId } : {}),
               },
             ).map((entry) => {
               const metadata = runtimeInputMetadata(options?.inputPresentation);
-              return entry.kind !== "attachment" && metadata ? { ...entry, metadata } : entry;
+              // 合并而不是替换：输入 entry 上还挂着页面状态（genUiState）。
+              // 修复原因：整体替换会删掉它，抢占运行中轮次的立即发送在热态请求里丢失页面状态，
+              // 冷恢复按合并恢复又带上，前后请求不一致。写法与冷恢复相同。
+              return entry.kind !== "attachment" && metadata
+                ? { ...entry, metadata: { ...entry.metadata, ...metadata } }
+                : entry;
             }),
           );
           // /init 和自定义 slash command 会把模型输入展开成较长的内部
@@ -724,6 +788,14 @@ export async function executeTurnCommand(
                 : { epilogueStart: options.epilogueStart }),
             },
           );
+          // 提示读取跟随真实新输入，不随模型续步重复；首输入复用 MCP 初始化的读取。
+          if (
+            this.mcpTrustAdmissionRead &&
+            (options?.inputSource === undefined || options.inputSource === "workflow_launch") &&
+            runtimeInputMetadata(options?.inputPresentation)?.source !== "legacy_synthetic"
+          ) {
+            await refreshWorkspaceTrustAdmission(this, turnTraceContext);
+          }
         }
         if (creationFailure) {
           // 已接纳输入已随 TurnStarted 和用户消息落库；不准备 Agent、不生成标题、不请求模型，
@@ -767,18 +839,6 @@ export async function executeTurnCommand(
           );
           shouldRetryTitleGenerationAfterTurn = !titleGenerationStarted;
         }
-        // Plugin reminder 必须在对应 user 消息写入历史和 session store 后再追加：
-        // provider 形态因此稳定为 user → system，cold hydration 也按同一因果顺序恢复。
-        // 根因：input 可能已经被自定义命令展开，解析它会让命令模板里的 plugin://
-        // 凭空获得“用户引用”语义；这里只解析真实持久化的 canonical displayInput。
-        // runtime 内部的 model-only continuation 不代表新的用户意图，不重复解析。
-        if (options?.inputVisibility !== "model-only") {
-          await this.injectPluginReferenceReminderFromTurn(
-            displayInput,
-            turnTraceContext,
-            options?.toolDisallowlist,
-          );
-        }
 
         this.messageHistory.setCacheMiss();
         const loopModel = submissionModel ?? admittedModel;
@@ -806,6 +866,11 @@ export async function executeTurnCommand(
           backgroundSubagentResultConsumed: options?.backgroundSubagentResultConsumed === true,
           workflowResultConsumed: options?.workflowResultConsumed === true,
           completedRealToolResultBatch: false,
+          normalInputPreparationPending: "turn_input",
+          // 只解析真实持久化输入一次，不把命令展开或 model-only 续跑当作用户引用。
+          pluginReferenceInput:
+            options?.inputVisibility === "model-only" ? undefined : displayInput,
+          ...(userPromptHookContext ? { userPromptHookContext } : {}),
           currentUserMessageId: userMessageId,
           events,
           input,
@@ -846,6 +911,7 @@ export async function executeTurnCommand(
             entries: [...this.messageHistory.borrowReadOnlyRuntimeEntries()],
             outputTokenContinuationCount: 0,
           },
+          pluginDiscoveryUi: options?.intent?.[PLUGIN_DISCOVERY_INPUT] === true,
           toolDisallowlist: options?.toolDisallowlist,
           traceId,
           turnAbortSignal,
@@ -1000,6 +1066,15 @@ export async function executeTurnCommand(
         if (finishedTarget?.targetID === startedTarget?.targetID) {
           startedTarget = finishedTarget;
         }
+        // 停止的轮次给模型留中断标记；send-now 抢占是为了交付下一条输入，不加标记。
+        // 修复原因：宿主外部故障中止本轮时，被取消的工具结果已写成停止文字，却没有标记；
+        // 它同样是中止，与用户停止一样留标记。
+        const abortedTurn =
+          coreError.type === CoreErrorType.TurnCancelled ||
+          isExternalTurnFault(turnAbortSignal?.reason);
+        if (loopState && abortedTurn && !preserveQueueAutoDrainOnCancel) {
+          await appendInterruptMarker(this, loopState, turnTraceContext);
+        }
         if (coreError.type === CoreErrorType.TurnCancelled) {
           await this.pauseActiveTargetForCancellation(turnTraceContext);
           if (activeTurn) {
@@ -1096,6 +1171,16 @@ export async function executeTurnCommand(
     );
 
   return turnTelemetry.run(execute).finally(async () => {
+    try {
+      await settleTurnFileChanges(this, turnTraceContext);
+    } catch (error) {
+      // 辅助结算异常不能阻断轮次锁、配额和取消监听释放，也不能覆盖原有终态。
+      this.logger?.warn("File change settlement failed during turn cleanup", {
+        event: "file_change_summary.cleanup.failed",
+        turnId: String(turnId),
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
     disposeProjectMemoryRecallPrefetch(this);
     if (targetRunHeartbeat) {
       clearInterval(targetRunHeartbeat);
@@ -1128,27 +1213,14 @@ export async function executeTurnCommand(
   });
 }
 
-function injectDateChangeReminderIntoMessageHistory(this: AgentRuntimeInternal): void {
-  const currentDate = formatLocalIsoDate(this.now());
-  const previousDate = this.lastEmittedLocalDate;
-  this.lastEmittedLocalDate = currentDate;
-
-  if (!previousDate || previousDate === currentDate) {
-    return;
-  }
-
-  this.messageHistory.addAttachment(
-    "date_change",
-    buildDateChangeReminderBody(previousDate, currentDate),
-  );
-}
-
 function injectReferencedSessionContextReminderIntoMessageHistory(
   this: AgentRuntimeInternal,
   input: string,
   options?: ExecuteTurnOptions,
 ): void {
   if (options?.inputVisibility === "model-only") return;
+  // ReadSession 只在可信绑定了会话工具的根会话注册；子代理等运行时没有它，不提示不存在的工具。
+  if (!this.sessionControlKind) return;
   const reminderBody = buildReferencedSessionContextReminderBody(input);
   if (!reminderBody) return;
   this.messageHistory.addAttachment("referenced_session_context", reminderBody);
