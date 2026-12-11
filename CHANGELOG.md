@@ -10,10 +10,14 @@
 
 ### 变更
 
+- 同步上游 ZCode v4.2.0（`origin/main` 82a618d4），本机任务 API 在新版本上照常工作：`turn.steerQueued` 的 `inputPresentation` 改用上游自带定义（`nonEmptyString` 可选、不复制 CLI 枚举），本仓库的 7 值枚举删除；上游删除 `packages/shared/test/zcodeProtocol.test.ts` 后，本机任务 API 的 shared schema 测试移到 `packages/shared/test/localTaskApiProtocol.test.ts`。
+
 ### 修复
 
+- 本机任务 API 自动打开的 workspace 空闲回收：本 API 自动打开的工作区在 5 分钟无请求且没有未结束任务（运行中、等权限或输入）后，由所属 Host 经 `releaseWorkspacePreparation` 释放 agent（独占进程的停掉 `zcode-cli` 及其 MCP 子进程；落在共享本地任务进程上的只关闭该工作区的会话）；回收进行中到达的请求排在回收之后再进入服务层；回收成功即解除自动打开标记（用户之后手动重开的同一目录不再被回收）；排期、顺延、释放三处打日志。用户手动打开的工作区不受影响。
+
 - 本机任务 API 第五轮修复：`input.steered` 事件的 `commandId` 取 CLI 事件的 `inputId`（= 202 应答的 commandId，关联键可对账；旧取 `pendingInputId` 带 `queue_` 前缀对不上）；空闲任务收到 steer 按实际去向应答 `delivery:"sent"`；`POST /:id/messages` 增加可选 `clientRequestId` 幂等键（每任务命名空间、10 分钟去重、in-flight 共享应答、命中回首次应答）。
-- 修复（上游）：`turn.steerQueued` 协议 schema 补 `inputPresentation` 可选字段（7 值枚举，与 CLI contracts 的 RuntimeInputPresentationSchema 同枚举）——CLI 发该字段时桌面 strict 校验以 unrecognized_keys 丢弃整条事件，`input.steered` 永不到达（真机 2026-10-28 日志实锤，GUI 同受影响）；补 7 值全过+未知值拒的 schema 测试。
+- 修复（上游）：`turn.steerQueued` 携带 `inputPresentation` 时不再被桌面 strict 校验以 unrecognized_keys 丢弃整条事件（此前 `input.steered` 永不到达，真机 2026-10-28 日志实锤，GUI 同受影响）；字段定义随上游 ZCode v4.2.0（`nonEmptyString` 可选）。
 ### 内部
 
 - 新增 main↔host 消息对 `LocalTaskApiRequest` / `LocalTaskApiResponse`（requestId 关联），Main 按 workspace 经 taskRealtimeBus hosts 注册表路由到拥有该工作区的窗口 Host；事件 ring buffer（每任务 500 条）在 Host 侧，Main 不承载任务业务状态；Host 退出时 Main 立即结清其在飞请求。
