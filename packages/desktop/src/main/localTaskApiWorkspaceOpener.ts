@@ -38,7 +38,7 @@ const DEFAULT_POLL_MS = 250;
 /** 等待期间重发 openWorkspace 的间隔。上游 pendingOpenWorkspaceRequest 是单槽
  * （desktopOAuthDeepLink.ts），无窗口/renderer 未 ready 时跨 workspace 并发打开后到覆盖先到；
  * 重发幂等：renderer 侧 handleSelectProject 对已开目录只激活 tab 跳过重复打开
- * （useRootWorkspaceActions.ts:540-547），不会加重复标签。 */
+ * （ui/src/root/useRootWorkspaceActions.ts#handleSelectProject），不会加重复标签。 */
 const DEFAULT_REOPEN_EVERY_MS = 2_000;
 
 function sleep(ms: number): Promise<void> {

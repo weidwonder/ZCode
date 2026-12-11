@@ -1,7 +1,7 @@
 /* 本机任务 API 的 Host 侧应答器：Main 按 workspace 路由转发过来的请求在这里
  * 调用本 Host 的 IZCodeTaskService。九个 op 的业务语义、事件 ring buffer 与
  * 长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { IModelSelectionService, IZCodeTaskService, type ServiceCollection } from "@zcode/services";
 import { ZCODE_AGENT_PROVIDER } from "@zcode/shared";
 import type {
@@ -50,7 +50,14 @@ type LocalTaskApiEventInput = DistributiveOmit<LocalTaskApiEvent, "seq" | "at"> 
 
 const MAX_EVENTS_PER_TASK = 500;
 
+/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。 */
+function workspaceLogId(workspacePath: string): string {
+  return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
+}
+
 interface TaskEventBuffer {
+  /** 所属 workspace；空闲回收按它找出该 workspace 的全部缓冲一并释放。 */
+  workspacePath: string;
   seq: number;
   events: LocalTaskApiEvent[]; // 已按 seq 升序，超上限丢最老
   /** 挂起中的长轮询：各记自己的 after 水位，唤醒时只投递它没读过的事件。 */
@@ -72,8 +79,8 @@ type ModelSelectionResolution =
  * 1) getView({selection}) 让服务端解析——provider/model 不存在、账号态不可用、给了不支持的档位
  *    → 400 invalid_model_selection（可判定的请求参数错误，不再落到 503）；
  * 2) reasoning-level-missing → 按 GUI 新建对话同一默认补最高档（completeNewModelSelection 的
- *    values.at(-1)，provider/src/model-selection-config.ts:58-73；GUI 调用先例
- *    useDraftConfigControl.ts:545-557）；模型无档位可补时透传原样（CLI 对无档位模型不要求）；
+ *    values.at(-1)，provider/src/model-selection-config.ts#completeNewModelSelection；GUI 调用先例
+ *    ui/src/v4/composer/useDraftConfigControl.ts#useDraftConfigControl）；模型无档位可补时透传原样（CLI 对无档位模型不要求）；
  * 3) 无 issue → 透传 effectiveSelection（服务端规范化，account-plan providerId 归一）。
  * 模型服务缺失时不阻断：透传原样交由既有路径（CLI 侧报错按 503 表现）。 */
 async function resolveModelSelectionForOp(
@@ -127,9 +134,9 @@ export function createLocalTaskApiResponder(deps: {
   /** 曾由本 API 触发 Main 自动打开的 workspace；回收成功后移出，使用户之后手动重开的
    * 同一目录不被误回收。用户手动打开且未被本 API 自动打开过的不入集合。 */
   const autoOpenedWorkspaces = new Set<string>();
-  /** 自动打开 workspace → 空闲回收计时器。 */
   /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
   const reclaimingWorkspaces = new Map<string, Promise<void>>();
+  /** 自动打开 workspace → 空闲回收计时器。 */
   const autoOpenedReclaimTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const reclaimDelayMs = deps.autoOpenedReclaimDelayMs ?? 300_000;
 
@@ -139,9 +146,6 @@ export function createLocalTaskApiResponder(deps: {
   function scheduleAutoOpenedReclaim(workspacePath: string): void {
     const previous = autoOpenedReclaimTimers.get(workspacePath);
     if (previous) clearTimeout(previous);
-    deps.log?.(
-      `local task api: reclaim scheduled workspace=${workspacePath} delayMs=${reclaimDelayMs}`,
-    );
     const timer = setTimeout(() => {
       autoOpenedReclaimTimers.delete(workspacePath);
       void reclaimAutoOpenedWorkspace(workspacePath);
@@ -153,14 +157,13 @@ export function createLocalTaskApiResponder(deps: {
   async function reclaimAutoOpenedWorkspace(workspacePath: string): Promise<void> {
     const taskService = deps.getServices()?.getOptional(IZCodeTaskService) ?? null;
     if (!taskService) return;
+    const ws = workspaceLogId(workspacePath);
     try {
-      const active = await taskService.listActiveTaskIds({ workspacePath });
+      const unfinished = await countUnfinishedTasks(taskService, workspacePath);
       // 检查期间可能有新请求重置了计时器：以最新计时器为准，不抢先回收。
       if (autoOpenedReclaimTimers.has(workspacePath)) return;
-      if (active.length > 0) {
-        deps.log?.(
-          `local task api: reclaim deferred workspace=${workspacePath} activeTasks=${active.length}`,
-        );
+      if (unfinished > 0) {
+        deps.log?.(`local task api: reclaim deferred ws=${ws} unfinishedTasks=${unfinished}`);
         scheduleAutoOpenedReclaim(workspacePath);
         return;
       }
@@ -180,16 +183,61 @@ export function createLocalTaskApiResponder(deps: {
         // 回收成功即解除标记：之后用户手动重开的同一目录不再被误回收；
         // 之后再经本 API 自动打开会重新带标记。
         autoOpenedWorkspaces.delete(workspacePath);
-        deps.log?.(`local task api: reclaim released workspace=${workspacePath}`);
+        releaseWorkspaceBuffers(workspacePath);
+        deps.log?.(`local task api: reclaim released ws=${ws}`);
       } finally {
         reclaimingWorkspaces.delete(workspacePath);
       }
     } catch (error) {
-      deps.log?.(
-        `local task api: reclaim auto-opened workspace failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      // 服务层错误文本可能带路径：替换成短标识再落日志。
+      const message = (error instanceof Error ? error.message : String(error))
+        .split(workspacePath)
+        .join(`<ws:${ws}>`);
+      deps.log?.(`local task api: reclaim auto-opened workspace failed ws=${ws}: ${message}`);
+    }
+  }
+
+  /** 未结束任务数：listActiveTaskIds（sessions-index phase 非终态）为主；本 API 已缓冲的任务
+   * 另读快照，等权限/等输入（runtime.pendingPermissions / pendingElicitations）也算未结束。 */
+  async function countUnfinishedTasks(
+    taskService: LocalTaskApiTaskService,
+    workspacePath: string,
+  ): Promise<number> {
+    const unfinished = new Set(await taskService.listActiveTaskIds({ workspacePath }));
+    for (const [taskId, buffer] of buffers) {
+      if (buffer.workspacePath !== workspacePath || unfinished.has(taskId)) continue;
+      const snapshot = await taskService
+        .getTaskSnapshot({ taskId, workspacePath })
+        .catch(() => null);
+      if (
+        snapshot?.runtime?.pendingPermissions?.length ||
+        snapshot?.runtime?.pendingElicitations?.length
+      ) {
+        unfinished.add(taskId);
+      }
+    }
+    return unfinished.size;
+  }
+
+  /** 释放一个任务的流订阅与事件缓冲（终态修剪与空闲回收共用）；之后的查询懒重建。 */
+  function releaseBuffer(taskId: string, buffer: TaskEventBuffer): void {
+    for (const subscription of buffer.subscriptions) {
+      try {
+        subscription.dispose();
+      } catch {
+        // 已释放
+      }
+    }
+    buffer.subscriptions.length = 0;
+    buffer.events.length = 0;
+    // 只删自己：同 taskId 可能已懒重建出新缓冲。
+    if (buffers.get(taskId) === buffer) buffers.delete(taskId);
+  }
+
+  function releaseWorkspaceBuffers(workspacePath: string): void {
+    // Map 迭代中删除当前项是安全的。
+    for (const [taskId, buffer] of buffers) {
+      if (buffer.workspacePath === workspacePath) releaseBuffer(taskId, buffer);
     }
   }
 
@@ -251,7 +299,13 @@ export function createLocalTaskApiResponder(deps: {
   ): TaskEventBuffer {
     const existing = buffers.get(taskId);
     if (existing) return existing;
-    const buffer: TaskEventBuffer = { seq: 0, events: [], waiters: [], subscriptions: [] };
+    const buffer: TaskEventBuffer = {
+      workspacePath,
+      seq: 0,
+      events: [],
+      waiters: [],
+      subscriptions: [],
+    };
     buffers.set(taskId, buffer);
     try {
       buffer.subscriptions.push(
@@ -306,18 +360,10 @@ export function createLocalTaskApiResponder(deps: {
           // 终态后延迟修剪：释放流订阅并整体移除 buffer，避免长驻进程累积每任务缓冲。
           // 修剪后再到的流事件按"无 buffer"忽略；客户端再查 events 会懒建新 buffer。
           // 同一 buffer 多次终态会排多个 timer——幂等，无害。
-          setTimeout(() => {
-            for (const subscription of buffer.subscriptions) {
-              try {
-                subscription.dispose();
-              } catch {
-                // 已释放
-              }
-            }
-            buffer.subscriptions.length = 0;
-            buffer.events.length = 0;
-            buffers.delete(taskId);
-          }, deps.terminalPruneDelayMs ?? 600_000).unref?.();
+          setTimeout(
+            () => releaseBuffer(taskId, buffer),
+            deps.terminalPruneDelayMs ?? 600_000,
+          ).unref?.();
         }),
       );
     } catch (error) {
@@ -542,6 +588,9 @@ export function createLocalTaskApiResponder(deps: {
         return { status: 200, body: { events: [], nextSeq: 0 } };
       }
       const buffer = existingBuffer;
+      // 客户端水位超过当前缓冲：缓冲被释放（终态修剪或空闲回收）后已懒重建、seq 从 1 重计，
+      // 旧水位之后的事件无从判定，只能整体重同步。
+      if (op.after > buffer.seq) return { status: 200, body: { resync: true } };
       const events = buffer.events.filter((event) => event.seq > op.after);
       const nextSeq = buffer.seq;
       // 客户端落后太多（最老事件已丢弃）→ 只能整体重同步。

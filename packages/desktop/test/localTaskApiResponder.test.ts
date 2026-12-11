@@ -1522,7 +1522,14 @@ describe("localTaskApiResponder", () => {
       await responder.handleRequest(autoOpenedRequest("r1"));
       await vi.advanceTimersByTimeAsync(RECLAIM_MS);
       expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
-      expect(log.mock.calls.some((call) => String(call[0]).includes("reclaim"))).toBe(true);
+      // 断言失败分支自己的日志原文：其它回收日志不含这句，删掉失败分支即变红。
+      expect(
+        log.mock.calls.some(
+          (call) =>
+            String(call[0]).includes("reclaim auto-opened workspace failed") &&
+            String(call[0]).includes("boom"),
+        ),
+      ).toBe(true);
       await responder.handleRequest(request("r2", listOp));
       await vi.advanceTimersByTimeAsync(RECLAIM_MS);
       expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(2);
@@ -1552,6 +1559,104 @@ describe("localTaskApiResponder", () => {
       await during;
       expect(mock.listTasks).toHaveBeenCalledTimes(1);
       expect(posted.some((m) => m.requestId === "r-during")).toBe(true);
+    });
+
+    it("回收成功后释放该 workspace 的事件缓冲与流订阅：再发消息新建缓冲、订阅 +1，旧水位回 resync", async () => {
+      const disposes: Array<ReturnType<typeof vi.fn>> = [];
+      const { responder, mock, posted, eventListeners } = createHarness(
+        {
+          onDynamicTaskEvent: vi.fn(() => (listener: (event: unknown) => void) => {
+            eventListeners.push(listener);
+            const dispose = vi.fn();
+            disposes.push(dispose);
+            return { dispose };
+          }),
+        },
+        undefined,
+        RECLAIM_MS,
+      );
+      await responder.handleRequest({
+        ...request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+        autoOpened: true,
+      });
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(1);
+      eventListeners[0]!({ type: "task_run_started", taskId: TASK_ID, turnId: "turn-1" });
+      eventListeners[0]!({ type: "task_run_started", taskId: TASK_ID, turnId: "turn-2" });
+
+      await vi.advanceTimersByTimeAsync(RECLAIM_MS);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
+      expect(disposes[0]).toHaveBeenCalledTimes(1);
+
+      await responder.handleRequest(
+        request("r2", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(2);
+
+      await responder.handleRequest(
+        request("r3", {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after: 2,
+          waitMs: 0,
+        }),
+      );
+      expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+    });
+
+    it("回收日志不含 workspace 路径（用 sha256 短标识），且请求排期不打日志", async () => {
+      const { responder, log } = createHarness(
+        {
+          releaseWorkspacePreparation: vi.fn(async () =>
+            Promise.reject(new Error(`cannot release ${WORKSPACE}`)),
+          ),
+        },
+        undefined,
+        RECLAIM_MS,
+      );
+      await responder.handleRequest(autoOpenedRequest("r1"));
+      await responder.handleRequest(request("r2", listOp));
+      await responder.handleRequest(request("r3", listOp));
+      expect(log).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(RECLAIM_MS);
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        expect(line).not.toContain(WORKSPACE);
+        expect(line).toMatch(/ws=[0-9a-f]{8}\b/);
+      }
+    });
+
+    it("等权限/等输入的已缓冲任务算未结束：不回收并顺延，交互结束后再回收", async () => {
+      let pending = true;
+      const { responder, mock } = createHarness(
+        {
+          getTaskSnapshot: vi.fn(async () =>
+            snapshotMock({
+              runtime: pending ? { pendingPermissions: [{ requestId: "p1" }] } : {},
+            }),
+          ),
+        },
+        undefined,
+        RECLAIM_MS,
+      );
+      // create 建缓冲；listActiveTaskIds 恒为空，只有快照里的等权限能挡住回收。
+      await responder.handleRequest({
+        ...request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+        autoOpened: true,
+      });
+      await vi.advanceTimersByTimeAsync(RECLAIM_MS * 3);
+      expect(mock.releaseWorkspacePreparation).not.toHaveBeenCalled();
+      pending = false;
+      await vi.advanceTimersByTimeAsync(RECLAIM_MS);
+      expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1);
     });
 
     it("到点检查 listActiveTaskIds 期间有新请求到来：本轮不回收", async () => {
