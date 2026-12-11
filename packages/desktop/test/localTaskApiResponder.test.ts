@@ -901,17 +901,18 @@ describe("localTaskApiResponder", () => {
     expect(body.events.some((event) => event.seq <= 2)).toBe(false);
   }, 8000);
 
-  it("events：终态修剪懒重建后 after>0 → resync；after=0 → 从 0 开始跟", async () => {
+  it("events：终态修剪懒重建后旧水位落在高水位之前 → resync；after=0 → 从当前 nextSeq 开始跟", async () => {
     const { responder, posted, eventListeners, terminalListeners } = createHarness();
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
     );
     eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
     terminalListeners[0]!({ outcome: "succeeded" });
     await new Promise((resolve) => setTimeout(resolve, 30)); // terminalPruneDelayMs=10，确保修剪已落地
 
-    // 旧 buffer 已整体释放、seq 历史作废：旧水位 after=1 只能 resync（先 ensure 新 buffer 收集后续事件）。
+    // 旧 buffer 已整体释放、seq 2 未读：旧水位 after=1 只能 resync（先 ensure 新 buffer 收集后续事件）。
     await responder.handleRequest(
       request("r2", {
         kind: "events",
@@ -923,7 +924,7 @@ describe("localTaskApiResponder", () => {
     );
     expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
 
-    // after=0：新 buffer 已存在（上一次调用懒建），从 0 开始跟。
+    // after=0：新 buffer 已存在（上一次调用懒建），从当前 nextSeq（释放时的高水位）开始跟。
     await responder.handleRequest(
       request("r3", {
         kind: "events",
@@ -936,8 +937,55 @@ describe("localTaskApiResponder", () => {
     expect(posted.at(-1)).toMatchObject({
       ok: true,
       status: 200,
-      body: { events: [], nextSeq: 0 },
+      body: { events: [], nextSeq: 2 },
     });
+  });
+
+  it("events：终态修剪后重建的缓冲接着旧高水位编号——新缓冲涨到 ≥ 旧 after 时旧水位仍回 resync，恰为高水位的接着收", async () => {
+    const { responder, posted, eventListeners, terminalListeners } = createHarness();
+    const eventsAfter = async (id: string, after: number) => {
+      await responder.handleRequest(
+        request(id, {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after,
+          waitMs: 0,
+        }),
+      );
+      return posted.at(-1)!.body as {
+        events?: Array<{ seq: number }>;
+        nextSeq?: number;
+        resync?: true;
+      };
+    };
+    await responder.handleRequest(
+      request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+    );
+    for (const turnId of ["t1", "t2", "t3"])
+      eventListeners[0]!({ type: "task_run_started", turnId });
+    terminalListeners[0]!({ outcome: "succeeded" });
+    await new Promise((resolve) => setTimeout(resolve, 30)); // 修剪落地，旧高水位 3
+
+    // send 懒重建缓冲，新一轮产生 4 条事件（新缓冲的 seq 已越过旧 after=2）。
+    await responder.handleRequest(
+      request("r2", {
+        kind: "send",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        text: "again",
+        delivery: "auto",
+      }),
+    );
+    for (const turnId of ["n1", "n2", "n3", "n4"]) {
+      eventListeners.at(-1)!({ type: "task_run_started", turnId });
+    }
+
+    expect(await eventsAfter("r3", 2)).toEqual({ resync: true });
+    const caughtUp = await eventsAfter("r4", 3);
+    // 新缓冲从 4 编号：send 的 input.queued 是 4，新一轮 4 条是 5..8。
+    expect(caughtUp.nextSeq).toBe(8);
+    expect(caughtUp.events?.map((event) => event.seq)).toEqual([4, 5, 6, 7, 8]);
   });
 
   it("create：renameTask 失败（发生在 sendPrompt 成功后）→ 201 + warning=rename_failed", async () => {
@@ -1600,6 +1648,53 @@ describe("localTaskApiResponder", () => {
       expect(replyOf(posted, "rc1")).toMatchObject({ body: { outcome: "released" } });
     });
 
+    it("回收闸覆盖释放缓冲整段：回收进行中到达的 send 在回收结束后新建的订阅不被释放、照常收事件", async () => {
+      const releasing = deferred<void>();
+      const disposes: Array<ReturnType<typeof vi.fn>> = [];
+      const { responder, mock, posted, eventListeners } = createHarness({
+        releaseWorkspacePreparation: vi.fn(() => releasing.promise),
+        onDynamicTaskEvent: vi.fn(() => (listener: (event: unknown) => void) => {
+          eventListeners.push(listener);
+          const dispose = vi.fn();
+          disposes.push(dispose);
+          return { dispose };
+        }),
+      });
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      const reclaiming = responder.handleRequest(reclaimRequest("rc1"));
+      await vi.waitFor(() => expect(mock.releaseWorkspacePreparation).toHaveBeenCalledTimes(1));
+      const during = responder.handleRequest(
+        request("r-send", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      releasing.resolve();
+      await reclaiming;
+      await during;
+
+      expect(mock.onDynamicTaskEvent).toHaveBeenCalledTimes(2);
+      expect(disposes[0]).toHaveBeenCalledTimes(1);
+      expect(disposes[1]).not.toHaveBeenCalled();
+      eventListeners.at(-1)!({ type: "task_run_started", turnId: "n1" });
+      await responder.handleRequest(
+        request("r-events", {
+          kind: "events",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          after: 0,
+          waitMs: 0,
+        }),
+      );
+      const body = replyOf(posted, "r-events")!.body as { events: Array<{ type: string }> };
+      expect(body.events.map((event) => event.type)).toContain("turn.started");
+    });
+
     it("回收成功后释放该 workspace 的事件缓冲与流订阅：再发消息新建缓冲、订阅 +1，旧水位回 resync", async () => {
       const disposes: Array<ReturnType<typeof vi.fn>> = [];
       const { responder, mock, posted, eventListeners } = createHarness({
@@ -1637,11 +1732,57 @@ describe("localTaskApiResponder", () => {
           kind: "events",
           workspacePath: WORKSPACE,
           taskId: TASK_ID,
-          after: 2,
+          after: 1,
           waitMs: 0,
         }),
       );
       expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+    });
+
+    it("回收后重建的缓冲接着旧高水位编号：新缓冲刚建或已涨到 ≥ 旧 after 时，旧水位都回 resync；恰为高水位的接着收", async () => {
+      const { responder, posted, eventListeners } = createHarness();
+      const eventsAfter = async (id: string, after: number) => {
+        await responder.handleRequest(
+          request(id, {
+            kind: "events",
+            workspacePath: WORKSPACE,
+            taskId: TASK_ID,
+            after,
+            waitMs: 0,
+          }),
+        );
+        return posted.at(-1)!.body as {
+          events?: Array<{ seq: number }>;
+          nextSeq?: number;
+          resync?: true;
+        };
+      };
+      await responder.handleRequest(
+        request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
+      );
+      for (const turnId of ["t1", "t2", "t3"]) {
+        eventListeners[0]!({ type: "task_run_started", turnId });
+      }
+      await responder.handleRequest(reclaimRequest("rc1")); // 旧高水位 3，客户端只读到 1
+
+      await responder.handleRequest(
+        request("r2", {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId: TASK_ID,
+          text: "again",
+          delivery: "auto",
+        }),
+      );
+      expect(await eventsAfter("r3", 1)).toEqual({ resync: true }); // 新缓冲只有 send 的 input.queued
+      for (const turnId of ["n1", "n2", "n3"]) {
+        eventListeners.at(-1)!({ type: "task_run_started", turnId });
+      }
+      expect(await eventsAfter("r4", 1)).toEqual({ resync: true }); // 新缓冲已涨过旧 after
+      // 新缓冲从 4 编号：send 的 input.queued 是 4，新一轮 3 条是 5..7。
+      const caughtUp = await eventsAfter("r5", 3);
+      expect(caughtUp.nextSeq).toBe(7);
+      expect(caughtUp.events?.map((event) => event.seq)).toEqual([4, 5, 6, 7]);
     });
 
     it("release 失败只记日志、不抛出，回 busy failed；之后再收 reclaim 照常执行", async () => {

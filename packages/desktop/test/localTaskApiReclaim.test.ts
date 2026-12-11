@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLocalTaskApiRequestMessage } from "@zcode/shared";
+import { workspaceLogId as hostWorkspaceLogId } from "../src/host/localTaskApiResponder.js";
 import { createLocalTaskApiDispatcher } from "../src/main/localTaskApi.js";
-import { collectViewedTaskIds } from "../src/main/localTaskApiReclaim.js";
+import { collectViewedTaskIds, workspaceLogId } from "../src/main/localTaskApiReclaim.js";
 
 const WS = "/ws/auto";
 const IDLE_MS = 1_000;
@@ -233,10 +234,12 @@ describe("本机任务 API 空闲回收（Main 侧标记与计时）", () => {
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     expect(h.reclaims()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
-    await h.dispatcher.dispatch(WS, LIST_OP); // 新请求重新起算
+    await h.dispatcher.dispatch(WS, LIST_OP); // 新请求重新起算：下一次判定在此刻 + IDLE_MS
+    // 新请求之后过一段时间 busy 才到：若按应答时刻重新排期，判定会晚于「新请求 + IDLE_MS」。
+    await vi.advanceTimersByTimeAsync(IDLE_MS / 4);
     h.setReclaimReply({ status: 200, body: { outcome: "released" } });
     h.replyHeld({ outcome: "busy", reason: "activity" });
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+    await vi.advanceTimersByTimeAsync((IDLE_MS * 3) / 4 - 1);
     expect(h.reclaims()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(h.reclaims()).toHaveLength(2);
@@ -254,6 +257,14 @@ describe("本机任务 API 空闲回收（Main 侧标记与计时）", () => {
     expect(lines[0]).toContain("reclaim mark cleared");
     expect(lines[0]).not.toContain(WS);
     expect(lines[0]).toMatch(/ws=[0-9a-f]{8}\b/);
+  });
+
+  it("Main 与 Host 的回收日志 workspace 标识同一算法：同一路径输出一致，8 位十六进制", () => {
+    for (const path of [WS, "/Users/dev/项目 a", "C:\\work\\repo"]) {
+      expect(workspaceLogId(path)).toBe(hostWorkspaceLogId(path));
+      expect(workspaceLogId(path)).toMatch(/^[0-9a-f]{8}$/);
+    }
+    expect(workspaceLogId("/a")).not.toBe(workspaceLogId("/b"));
   });
 });
 

@@ -11,6 +11,7 @@ import {
   HostMessageTypes,
   localTaskApiTaskModes,
   modelSelectionSchema,
+  type LocalTaskApiHttpOp,
   type LocalTaskApiRequestOp,
   type ModelSelection,
 } from "@zcode/shared";
@@ -141,7 +142,7 @@ export function createLocalTaskApiDispatcher(deps: LocalTaskApiDispatcherDeps) {
 
   async function dispatch(
     workspacePath: string,
-    op: LocalTaskApiRequestOp,
+    op: LocalTaskApiHttpOp,
   ): Promise<{ status: number; body: unknown }> {
     // requestId 先生成：open 等待期的 warn 日志用它关联（与 dispatch failed 同口径）。
     const requestId = randomUUID();
@@ -364,7 +365,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
   async function dispatchOp(
     res: ServerResponse,
     workspacePath: string,
-    op: LocalTaskApiRequestOp,
+    op: LocalTaskApiHttpOp,
     options?: { rememberTask?: { taskId: string; workspacePath: string } },
   ): Promise<void> {
     try {
@@ -626,7 +627,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
         sendJson(res, duplicate.status, duplicate.body);
         return;
       }
-      const op: LocalTaskApiRequestOp = {
+      const op: LocalTaskApiHttpOp = {
         kind: "create",
         workspacePath,
         prompt,
@@ -750,7 +751,7 @@ export async function createLocalTaskApi(deps: LocalTaskApiDeps): Promise<Server
     const workspacePath = resolveTaskWorkspace(res, taskId, providedWorkspace);
     if (workspacePath === null) return;
     const wasOwned = taskWorkspaceByTaskId.has(taskId);
-    const op: LocalTaskApiRequestOp = {
+    const op: LocalTaskApiHttpOp = {
       kind: "send",
       workspacePath,
       taskId,

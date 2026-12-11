@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 /** 自动打开的 workspace 距最近一次本 API 请求多久后判定回收。 */
 export const LOCAL_TASK_API_RECLAIM_IDLE_MS = 300_000;
 
-/** 日志里的 workspace 标识：路径 sha256 前 8 位，与 Host 侧回收日志同一算法，可对账。 */
-function workspaceLogId(workspacePath: string): string {
+/** 日志里的 workspace 标识：路径 sha256 前 8 位，与 Host 侧 localTaskApiResponder.ts 的同名函数
+ * 同一算法、可对账（两侧分属不同 tsconfig rootDir，各留一份，localTaskApiReclaim.test.ts 钉住一致）。 */
+export function workspaceLogId(workspacePath: string): string {
   return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
 }
 

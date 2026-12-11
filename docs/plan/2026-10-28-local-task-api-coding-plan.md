@@ -4,8 +4,7 @@ superseded_by: ''
 archived: ''
 last_confirmed: '2026-12-11'
 authority_refs:
-  - 'LocalTaskApiRequest/Response 消息形状（spec §2）'
-  - 'Host responder 八 op 行为（spec §4）'
+  - 'Host responder 各 op 的实现分批（行为见 spec §4）'
   - 'createLocalTaskApi(deps) 与 dispatcher 注入形状'
 ---
 
@@ -13,6 +12,7 @@ authority_refs:
 
 **Goal:** Main 起 loopback 任务 API，按 workspace 路由到拥有 Host，Host 调 IZCodeTaskService 完成建任务/发消息/停止/查询/事件长轮询。
 **Architecture:** shared 消息对（op 联合）→ Host responder（业务 + 事件 ring buffer）→ Main HTTP（鉴权/校验/路由/归属表/dispatcher）→ 接线三处小改。
+**消息形状:** LocalTaskApiRequest/Response 以 spec §2 为准，本 plan 不另述。
 **Worktree:** /Users/weidwonder/projects/ZCode/.worktrees/local-bot-webhook ｜ **Branch:** feat/local-bot-webhook ｜ 合并：派发者负责。
 
 **模型分工（用户要求）**：代码与测试由 model:"haiku" 的内部子代理编写；本会话负责拆分、任务书、审读、修偏、验证与提交。haiku 同一处两次返工不过的部分由本会话接手（总结中写明分工）。
@@ -37,7 +37,7 @@ authority_refs:
 - `createLocalTaskApiResponder(deps: { getServices, post, now?, randomUUID? })` → `{ handleRequest(msg) }`。
 - 业务面类型 `LocalTaskApiTaskService = Pick<IZCodeTaskService, "createTask"|"sendPrompt"|"stopGeneration"|"getTaskSnapshot"|"getTaskMeta"|"listTasks"|"listActiveTaskIds"|"renameTask"|"setModel"|"onDynamicTaskEvent"|"onDynamicTaskTerminalOutcome">`（11 项，与 `localTaskApiResponder.ts` 的实际 Pick 面逐项一致；签名变化编译红）。
 
-**要点:** 六 op 按 spec §4 实现；事件 ring buffer（每 task 500 条 + waiter 长轮询（唤醒按各 waiter 的 after 过滤）+ resync）；订阅生命周期（create/send 受理时建立，任务终态后 10 分钟整体释放订阅与缓冲（懒重建，after>0 回 resync）；其余随 Host 进程退出回收——responder 不单独接入 disposeHostResources 链，属有意取舍）；无 services → status 503 body {error:"unavailable_host"}；异常 catch → ok:false（出站固定文案，原文进日志）。
+**要点:** 六 op 按 spec §4 实现；事件 ring buffer（每 task 500 条 + waiter 长轮询（唤醒按各 waiter 的 after 过滤）+ resync）；订阅生命周期（create/send 受理时建立，任务终态后 10 分钟整体释放订阅与缓冲（懒重建，接着释放时的最后 seq 编号，漏事件的 after>0 回 resync）；其余随 Host 进程退出回收——responder 不单独接入 disposeHostResources 链，属有意取舍）；无 services → status 503 body {error:"unavailable_host"}；异常 catch → ok:false（出站固定文案，原文进日志）。
 
 ### Task 1b（评审轮追加，haiku + 主会话）：taskId 重锚定与评审修复
 
@@ -119,6 +119,8 @@ authority_refs:
 - Modify: `packages/desktop/src/host/localTaskApiResponder.ts`：删除 Host 侧标记与计时器，实现 `reclaim` op（查看中、未结束任务、请求活动三项判定 → 回收闸 → 释放 agent 与缓冲，回 released/busy）。
 - Modify: `architecture-policy.yaml`（新文件登记）、`scripts/engineering-test-files.json`（新测试登记）、`docs/local-task-api.md`、卡片、依赖声明、CHANGELOG。
 - Tests: `packages/desktop/test/localTaskApiReclaim.test.ts`（新建：Main 计时、viewedTaskIds、标签关闭复查与到点兜底、反复回收、busy 与派发失败顺延、日志；collectViewedTaskIds 的可见/最小化/空白页）、`localTaskApiResponder.test.ts`（reclaim op 各分支）、`localTaskApi.test.ts`（请求消息只有 type/requestId/op）、`packages/shared/test/localTaskApiProtocol.test.ts`（reclaim op schema、autoOpened 被 strict 拒绝）。
+
+- 复审修复（2026-12-11）：缓冲释放后重建接着释放时的最后 seq 编号（终态修剪与空闲回收共用，旧水位落在新缓冲起点之前回 resync）；回收闸覆盖「release + 释放缓冲」整段；requestActivity 归零即删；Main 与 Host 的 workspaceLogId 各留一份、测试钉住一致（Host 的 rootDir 只含 src/host）；dispatch 的 op 收窄为 shared 的 `LocalTaskApiHttpOp`。
 
 **验证:** `pnpm typecheck`；`pnpm lint`；`pnpm architecture:check --changed`；`pnpm test:engineering` 五个补丁测试文件；`oxfmt --check`；AC-013 十项逐条对应用例。
 

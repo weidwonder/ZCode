@@ -7,6 +7,7 @@ import { ZCODE_AGENT_PROVIDER } from "@zcode/shared";
 import type {
   HostLocalTaskApiRequestMessage,
   HostLocalTaskApiResponseMessage,
+  LocalTaskApiHttpOp,
   ModelSelection,
 } from "@zcode/shared";
 
@@ -49,9 +50,13 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 type LocalTaskApiEventInput = DistributiveOmit<LocalTaskApiEvent, "seq" | "at"> & { at?: number };
 
 const MAX_EVENTS_PER_TASK = 500;
+/** 已释放缓冲的 seq 高水位最多记这么多个任务（超出丢最早释放的）；丢掉的任务重建后从 0 编号。 */
+const MAX_RELEASED_SEQ_MARKS = 10_000;
 
-/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。 */
-function workspaceLogId(workspacePath: string): string {
+/** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。
+ * Main 侧 localTaskApiReclaim.ts 同名函数是同一算法（Host 的 rootDir 只含 src/host，不能共用一个文件；
+ * localTaskApiReclaim.test.ts 钉住两侧输出一致）。 */
+export function workspaceLogId(workspacePath: string): string {
   return createHash("sha256").update(workspacePath).digest("hex").slice(0, 8);
 }
 
@@ -65,6 +70,12 @@ interface TaskEventBuffer {
   subscriptions: Array<{ dispose(): void }>; // onDynamicTaskEvent + onDynamicTaskTerminalOutcome 的退订句柄
   /** 上一次 turn.failed 的投递时刻；1 秒内的重复 failed（流事件 + 终态）只发一次。 */
   lastFailedAt?: number;
+}
+
+interface RequestActivity {
+  inFlight: number;
+  arrivals: number;
+  reclaimChecks: number;
 }
 
 export interface LocalTaskApiResponder {
@@ -129,18 +140,27 @@ export function createLocalTaskApiResponder(deps: {
   const newUUID = deps.randomUUID ?? randomUUID;
   /** taskId → 事件缓冲；只对本 API 创建/查询过的任务缓冲事件。 */
   const buffers = new Map<string, TaskEventBuffer>();
+  /** taskId → 被释放缓冲的最后 seq：重建时从它之后接着编号，旧水位落在新缓冲起点之前即回 resync，
+   * 不会把新一轮事件当成旧水位之后的事件静默跳过。重建时取走；按释放先后有界保留。 */
+  const releasedSeqHighWater = new Map<string, number>();
   /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
   const reclaimingWorkspaces = new Map<string, Promise<void>>();
-  /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收）。 */
-  const requestActivity = new Map<string, { inFlight: number; arrivals: number }>();
+  /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收），
+   * reclaimChecks 为进行中的回收判定数。三者都归零时删除条目，不长驻累积。 */
+  const requestActivity = new Map<string, RequestActivity>();
 
-  function activityOf(workspacePath: string): { inFlight: number; arrivals: number } {
+  function activityOf(workspacePath: string): RequestActivity {
     let activity = requestActivity.get(workspacePath);
     if (!activity) {
-      activity = { inFlight: 0, arrivals: 0 };
+      activity = { inFlight: 0, arrivals: 0, reclaimChecks: 0 };
       requestActivity.set(workspacePath, activity);
     }
     return activity;
+  }
+
+  function dropIdleActivity(workspacePath: string, activity: RequestActivity): void {
+    if (activity.inFlight > 0 || activity.reclaimChecks > 0) return;
+    if (requestActivity.get(workspacePath) === activity) requestActivity.delete(workspacePath);
   }
 
   /** reclaim op（Main 内部，FR-021）：自动打开的 workspace 空闲到点后由 Main 发来。查看中任务、
@@ -154,6 +174,7 @@ export function createLocalTaskApiResponder(deps: {
     const { workspacePath } = op;
     const ws = workspaceLogId(workspacePath);
     const activity = activityOf(workspacePath);
+    activity.reclaimChecks += 1;
     const arrivalsAtStart = activity.arrivals;
     const busy = (reason: string, detail = "") => {
       deps.log?.(`local task api: reclaim deferred ws=${ws} reason=${reason}${detail}`);
@@ -168,19 +189,20 @@ export function createLocalTaskApiResponder(deps: {
       if (unfinished > 0) return busy("unfinished", ` unfinishedTasks=${unfinished}`);
       if (activity.inFlight > 0 || activity.arrivals !== arrivalsAtStart) return busy("activity");
       // 判定通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
-      // 不会撞上正在销毁的 runtime。
-      const releasing = taskService.releaseWorkspacePreparation({
+      // 不会撞上正在销毁的 runtime。闸覆盖「release + 释放缓冲」整段：等闸的请求重建的缓冲
+      // 与订阅不会被本次释放误删。
+      const releasing = taskService
+        .releaseWorkspacePreparation({ workspacePath, provider: ZCODE_AGENT_PROVIDER })
+        .then(() => releaseWorkspaceBuffers(workspacePath));
+      reclaimingWorkspaces.set(
         workspacePath,
-        provider: ZCODE_AGENT_PROVIDER,
-      });
-      const settled = releasing.then(
-        () => undefined,
-        () => undefined,
+        releasing.then(
+          () => undefined,
+          () => undefined,
+        ),
       );
-      reclaimingWorkspaces.set(workspacePath, settled);
       try {
         await releasing;
-        releaseWorkspaceBuffers(workspacePath);
         deps.log?.(`local task api: reclaim released ws=${ws}`);
         return { outcome: "released" };
       } finally {
@@ -193,6 +215,9 @@ export function createLocalTaskApiResponder(deps: {
         .join(`<ws:${ws}>`);
       deps.log?.(`local task api: reclaim auto-opened workspace failed ws=${ws}: ${message}`);
       return { outcome: "busy", reason: "failed" };
+    } finally {
+      activity.reclaimChecks -= 1;
+      dropIdleActivity(workspacePath, activity);
     }
   }
 
@@ -230,7 +255,14 @@ export function createLocalTaskApiResponder(deps: {
     buffer.subscriptions.length = 0;
     buffer.events.length = 0;
     // 只删自己：同 taskId 可能已懒重建出新缓冲。
-    if (buffers.get(taskId) === buffer) buffers.delete(taskId);
+    if (buffers.get(taskId) !== buffer) return;
+    buffers.delete(taskId);
+    releasedSeqHighWater.delete(taskId);
+    releasedSeqHighWater.set(taskId, buffer.seq);
+    if (releasedSeqHighWater.size > MAX_RELEASED_SEQ_MARKS) {
+      const oldest = releasedSeqHighWater.keys().next().value;
+      if (oldest !== undefined) releasedSeqHighWater.delete(oldest);
+    }
   }
 
   function releaseWorkspaceBuffers(workspacePath: string): void {
@@ -300,7 +332,7 @@ export function createLocalTaskApiResponder(deps: {
     if (existing) return existing;
     const buffer: TaskEventBuffer = {
       workspacePath,
-      seq: 0,
+      seq: releasedSeqHighWater.get(taskId) ?? 0,
       events: [],
       waiters: [],
       subscriptions: [],
@@ -376,6 +408,7 @@ export function createLocalTaskApiResponder(deps: {
       buffers.delete(taskId);
       throw error;
     }
+    releasedSeqHighWater.delete(taskId);
     return buffer;
   }
 
@@ -400,7 +433,7 @@ export function createLocalTaskApiResponder(deps: {
   async function dispatch(
     taskService: LocalTaskApiTaskService,
     modelSelectionService: Pick<IModelSelectionService, "getView"> | null,
-    op: Exclude<HostLocalTaskApiRequestMessage["op"], { kind: "reclaim" }>,
+    op: LocalTaskApiHttpOp,
   ): Promise<{ status: number; body: unknown }> {
     if (op.kind === "create") {
       // 模型选择预检与补齐（GUI 同源默认档位）：可判定的参数错误按 400 拒绝，不落 503。
@@ -576,24 +609,27 @@ export function createLocalTaskApiResponder(deps: {
         workspacePath: op.workspacePath,
       });
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
-      // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态释放后的
-      // 懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：
-      // 终态释放后 seq 从 1 重新计，after>0 的旧水位只能让客户端 resync（先 GET 对账，
-      // 再从当前 nextSeq 重新跟）；after=0 即从头开始跟，无历史承诺。
+      // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态修剪或空闲回收
+      // 释放后的懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：重建的缓冲从释放时的
+      // 高水位接着编号，after 恰为高水位说明客户端没漏事件、照常跟；其余 after>0 的旧水位
+      // （含进程重启后高水位已丢）只能 resync（先 GET 对账，再从当前 nextSeq 重新跟）；after=0
+      // 即从当前 nextSeq 开始跟，无历史承诺。
       const existingBuffer = buffers.get(op.taskId);
       if (!existingBuffer) {
-        ensureSubscriptions(taskService, op.workspacePath, op.taskId);
-        if (op.after > 0) return { status: 200, body: { resync: true } };
-        return { status: 200, body: { events: [], nextSeq: 0 } };
+        const rebuilt = ensureSubscriptions(taskService, op.workspacePath, op.taskId);
+        if (op.after > 0 && op.after !== rebuilt.seq) {
+          return { status: 200, body: { resync: true } };
+        }
+        return { status: 200, body: { events: [], nextSeq: rebuilt.seq } };
       }
       const buffer = existingBuffer;
-      // 客户端水位超过当前缓冲：缓冲被释放（终态修剪或空闲回收）后已懒重建、seq 从 1 重计，
-      // 旧水位之后的事件无从判定，只能整体重同步。
+      // 客户端水位超过当前缓冲（重启后高水位丢失、或客户端自造水位）：无从判定，整体重同步。
       if (op.after > buffer.seq) return { status: 200, body: { resync: true } };
       const events = buffer.events.filter((event) => event.seq > op.after);
       const nextSeq = buffer.seq;
-      // 客户端落后太多（最老事件已丢弃）→ 只能整体重同步。
-      if (op.after > 0 && buffer.events.length > 0 && op.after < buffer.events[0]!.seq - 1) {
+      // 客户端水位之后有事件已不在缓冲（最老事件已丢弃，或落在重建缓冲的起点之前）→ 整体重同步。
+      const firstRetainedSeq = buffer.events[0]?.seq ?? buffer.seq + 1;
+      if (op.after > 0 && op.after < firstRetainedSeq - 1) {
         return { status: 200, body: { resync: true } };
       }
       if (events.length > 0) return { status: 200, body: { events, nextSeq } };
@@ -727,6 +763,7 @@ export function createLocalTaskApiResponder(deps: {
         }
       } finally {
         activity.inFlight -= 1;
+        dropIdleActivity(op.workspacePath, activity);
       }
     },
   };

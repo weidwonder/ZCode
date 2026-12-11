@@ -1335,6 +1335,8 @@ export const localTaskApiRequestOpSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type LocalTaskApiRequestOp = z.infer<typeof localTaskApiRequestOpSchema>;
+/** HTTP 路由派发的 op：不含 Main 内部的 reclaim。 */
+export type LocalTaskApiHttpOp = Exclude<LocalTaskApiRequestOp, { kind: "reclaim" }>;
 
 export const hostLocalTaskApiRequestMessageSchema = z
   .object({
