@@ -120,7 +120,7 @@ authority_refs:
 - Modify: `architecture-policy.yaml`（新文件登记）、`scripts/engineering-test-files.json`（新测试登记）、`docs/local-task-api.md`、卡片、依赖声明、CHANGELOG。
 - Tests: `packages/desktop/test/localTaskApiReclaim.test.ts`（新建：Main 计时、viewedTaskIds、标签关闭复查与到点兜底、反复回收、busy 与派发失败顺延、日志；collectViewedTaskIds 的可见/最小化/空白页）、`localTaskApiResponder.test.ts`（reclaim op 各分支）、`localTaskApi.test.ts`（请求消息只有 type/requestId/op）、`packages/shared/test/localTaskApiProtocol.test.ts`（reclaim op schema、autoOpened 被 strict 拒绝）。
 
-- 复审修复（2026-12-11）：缓冲释放后重建接着释放时的最后 seq 编号（终态修剪与空闲回收共用，旧水位落在新缓冲起点之前回 resync）；回收闸覆盖「release + 释放缓冲」整段；requestActivity 归零即删；Main 与 Host 的 workspaceLogId 各留一份、测试钉住一致（Host 的 rootDir 只含 src/host）；dispatch 的 op 收窄为 shared 的 `LocalTaskApiHttpOp`。
+- 复审修复（2026-12-11）：缓冲释放后重建接着释放时的最后 seq 编号（终态修剪与空闲回收共用，旧水位落在新缓冲起点之前回 resync），没有高水位的新缓冲从时间纪元起编（weidwonder 2026-12-11 拍板）；回收闸覆盖「release + 释放缓冲」整段；requestActivity 归零即删；Main 与 Host 的 workspaceLogId 各留一份、测试钉住一致（Host 的 rootDir 只含 src/host）；dispatch 的 op 收窄为 shared 的 `LocalTaskApiHttpOp`。
 
 **验证:** `pnpm typecheck`；`pnpm lint`；`pnpm architecture:check --changed`；`pnpm test:engineering` 五个补丁测试文件；`oxfmt --check`；AC-013 十项逐条对应用例。
 

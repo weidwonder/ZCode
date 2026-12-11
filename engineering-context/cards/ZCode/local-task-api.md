@@ -31,7 +31,7 @@
 - 回收自动打开的 workspace 时直接调 disposeWorkspace — 不带 releasePreparation 的 disposeWorkspace 是 runtime invalidation（restartWorkspaceProcess 同款），不是释放语义；必须走 IZCodeTaskService.releaseWorkspacePreparation，共享本地任务进程上它只关闭会话、不停进程（共享本地任务进程只承载未登记为项目的本地 workspace，判定在 `packages/services/src/node.ts#createLocalServices` 的 useSharedTaskRuntime 选项；本 API 自动打开走 renderer onOpenWorkspacePath → `packages/ui/src/root/useRootWorkspaceActions.ts#handleSelectProject`，桌面端会 saveProject 登记为项目，因此自动打开的 workspace 有独占进程、回收会停进程）
 - 按 BrowserWindow.id 记 `syncActiveTaskSession` 回调的 windowId — 它是 webContents.id（`packages/desktop/src/main/desktopCuaPipIpc.ts` 用 `packages/desktop/src/main/cuaPipFocusRouter.ts#resolveCuaPipWindowKey` 取键）；按窗口 id 查永远对不上，正在看的标签会被回收。`collectViewedTaskIds` 按 `webContents.id` 取
 - 只以「resolveHost 是否为空」判断自动打开的标签是否仍开 — 窗口关闭后其 Host 进程未必立即退出、仍在注册表；用户随后在别的窗口手动重开同目录时注册表又有了（另一个 Host），只判空会把手动打开的 workspace 回收；必须比较标记时记下的 Host 身份
-- 缓冲释放（终态修剪、空闲回收）后重建时 seq 从 0 重新编号 — 客户端的旧 after 会落在新一轮事件中间，被当成「之后的事件」静默跳过、或长轮询等不到 turn.completed；重建必须接着释放时的最后 seq 编号（`packages/desktop/src/host/localTaskApiResponder.ts#createLocalTaskApiResponder` 的 releasedSeqHighWater），旧水位才会被缺口判定捕获回 resync
+- 新建或重建事件缓冲时 seq 从 0 起编 — 客户端的旧 after（来自释放前的缓冲、旧 Host 进程或重启前）会落在新一轮事件中间，被当成「之后的事件」静默跳过、或长轮询等不到 turn.completed；重建必须接着释放时的最后 seq 编号（releasedSeqHighWater），没有高水位时从时间纪元起编（nextSeqEpoch，均在 `packages/desktop/src/host/localTaskApiResponder.ts#createLocalTaskApiResponder`），旧水位才会被缺口判定捕获回 resync；客户端不得假设 seq 从 1 开始或跨重建连续
 - 给换模型端点加「运行中 409」 — GUI 普通运行中不锁模型（仅 Highspeed 卡激活时锁）；Highspeed 是 UI 运行态 Host 侧拿不到，别在 API 层臆造禁止条件
 
 ## 测试入口

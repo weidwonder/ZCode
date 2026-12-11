@@ -25,6 +25,7 @@ interface Harness {
 function createHarness(
   overrides: Record<string, unknown> = {},
   modelSelectionService?: { getView: (input?: { selection: unknown }) => Promise<unknown> },
+  now?: () => number,
 ): Harness {
   const eventListeners: Array<(event: unknown) => void> = [];
   const terminalListeners: Array<(outcome: unknown) => void> = [];
@@ -77,6 +78,7 @@ function createHarness(
     log,
     // 终态修剪走真实 timer；小值让修剪用例 20ms 内完成。
     terminalPruneDelayMs: 10,
+    ...(now ? { now } : {}),
   });
   return { responder, posted, eventListeners, terminalListeners, mock, log };
 }
@@ -99,6 +101,9 @@ function snapshotMock(overrides: Record<string, unknown> = {}): Record<string, u
     ...overrides,
   };
 }
+
+/** 时钟固定为 0：没有高水位的新缓冲从 0 起编（时间纪元），断言绝对 seq 的用例用它。 */
+const FIXED_SEQ_EPOCH = (): number => 0;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -154,7 +159,11 @@ describe("localTaskApiResponder", () => {
   });
 
   it("create：订阅两个动态事件，投影 task_run_started 后 events op 能读到 turn.started", async () => {
-    const { responder, posted, eventListeners, mock } = createHarness();
+    const { responder, posted, eventListeners, mock } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
@@ -528,7 +537,7 @@ describe("localTaskApiResponder", () => {
   });
 
   it("events：长轮询在事件到达后立刻 resolve 且带新事件", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
       request("r1", {
         kind: "events",
@@ -562,7 +571,7 @@ describe("localTaskApiResponder", () => {
   }, 8000);
 
   it("events：after=0 不 resync 返回全部；client 落后出缺口 → {resync:true}", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
       request("r0", {
         kind: "events",
@@ -659,7 +668,7 @@ describe("localTaskApiResponder", () => {
     expect(denied.posted.at(-2)).toMatchObject({ status: 404, body: { error: "task_not_found" } });
     expect(denied.posted.at(-1)).toMatchObject({ status: 404, body: { error: "task_not_found" } });
 
-    const allowed = createHarness();
+    const allowed = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await allowed.responder.handleRequest(
       request("r1", { kind: "stop", workspacePath: WORKSPACE, taskId: TASK_ID }),
     );
@@ -828,7 +837,11 @@ describe("localTaskApiResponder", () => {
   });
 
   it("终态修剪：succeeded 终态后延迟释放 buffer，流事件不再入 buffer、events 查询懒建新 buffer", async () => {
-    const { responder, posted, eventListeners, terminalListeners, mock } = createHarness();
+    const { responder, posted, eventListeners, terminalListeners, mock } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
@@ -863,7 +876,7 @@ describe("localTaskApiResponder", () => {
   });
 
   it("events：挂起唤醒按该请求的 after 过滤——只投新事件，不重发已读旧事件", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     await responder.handleRequest(
       request("r0", {
         kind: "events",
@@ -902,7 +915,11 @@ describe("localTaskApiResponder", () => {
   }, 8000);
 
   it("events：终态修剪懒重建后旧水位落在高水位之前 → resync；after=0 → 从当前 nextSeq 开始跟", async () => {
-    const { responder, posted, eventListeners, terminalListeners } = createHarness();
+    const { responder, posted, eventListeners, terminalListeners } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
 
     await responder.handleRequest(
       request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
@@ -941,8 +958,89 @@ describe("localTaskApiResponder", () => {
     });
   });
 
+  it("events：没有高水位的新缓冲从时间纪元起编——全新 responder 上 send 后涨到 3 条，旧水位 after=2 → resync", async () => {
+    const { responder, posted, eventListeners } = createHarness();
+    await responder.handleRequest(
+      request("r1", {
+        kind: "send",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        text: "hi",
+        delivery: "auto",
+      }),
+    );
+    // send 的 input.queued + 两条流事件：新缓冲共 3 条。
+    eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
+    await responder.handleRequest(
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 2,
+        waitMs: 0,
+      }),
+    );
+    expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+
+    await responder.handleRequest(
+      request("r3", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 0,
+        waitMs: 0,
+      }),
+    );
+    const body = posted.at(-1)!.body as { events: Array<{ seq: number }>; nextSeq: number };
+    expect(body.events).toHaveLength(3);
+    expect(Number.isSafeInteger(body.nextSeq)).toBe(true);
+    expect(body.events[0]!.seq).toBeGreaterThan(1_000_000);
+    expect(body.events.map((event) => event.seq - body.events[0]!.seq)).toEqual([0, 1, 2]);
+  });
+
+  it("events：高水位被淘汰的任务重建时同样从时间纪元起编，旧水位 after=2 → resync", async () => {
+    const { responder, posted, eventListeners } = createHarness();
+    const send = (id: string, taskId: string) =>
+      responder.handleRequest(
+        request(id, {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId,
+          text: "hi",
+          delivery: "auto",
+        }),
+      );
+    // 第一个任务先建缓冲，再有 10000 个任务建缓冲；一次回收按建缓冲先后释放全部，
+    // 高水位表超上限，第一个任务的高水位被淘汰。
+    await send("r0", TASK_ID);
+    for (let index = 0; index < 10_000; index += 1) await send(`r-${index}`, `task-other-${index}`);
+    await responder.handleRequest(
+      request("rc", { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds: [] }),
+    );
+    expect(posted.at(-1)).toMatchObject({ body: { outcome: "released" } });
+
+    await send("r1", TASK_ID);
+    eventListeners.at(-1)!({ type: "task_run_started", turnId: "t1" });
+    eventListeners.at(-1)!({ type: "task_run_started", turnId: "t2" });
+    await responder.handleRequest(
+      request("r2", {
+        kind: "events",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        after: 2,
+        waitMs: 0,
+      }),
+    );
+    expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
+  }, 30_000);
+
   it("events：终态修剪后重建的缓冲接着旧高水位编号——新缓冲涨到 ≥ 旧 after 时旧水位仍回 resync，恰为高水位的接着收", async () => {
-    const { responder, posted, eventListeners, terminalListeners } = createHarness();
+    const { responder, posted, eventListeners, terminalListeners } = createHarness(
+      {},
+      undefined,
+      FIXED_SEQ_EPOCH,
+    );
     const eventsAfter = async (id: string, after: number) => {
       await responder.handleRequest(
         request(id, {
@@ -1649,6 +1747,8 @@ describe("localTaskApiResponder", () => {
     });
 
     it("回收闸覆盖释放缓冲整段：回收进行中到达的 send 在回收结束后新建的订阅不被释放、照常收事件", async () => {
+      // 防的回归：把释放缓冲挪到闸外（闸只盖 release）并在两者之间插入 await，等闸的 send 会先重建
+      // 缓冲与订阅、随后被本次释放误删。现有实现下微任务顺序本就安全，本用例不证明修复的必要性。
       const releasing = deferred<void>();
       const disposes: Array<ReturnType<typeof vi.fn>> = [];
       const { responder, mock, posted, eventListeners } = createHarness({
@@ -1740,7 +1840,7 @@ describe("localTaskApiResponder", () => {
     });
 
     it("回收后重建的缓冲接着旧高水位编号：新缓冲刚建或已涨到 ≥ 旧 after 时，旧水位都回 resync；恰为高水位的接着收", async () => {
-      const { responder, posted, eventListeners } = createHarness();
+      const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
       const eventsAfter = async (id: string, after: number) => {
         await responder.handleRequest(
           request(id, {

@@ -50,7 +50,8 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 type LocalTaskApiEventInput = DistributiveOmit<LocalTaskApiEvent, "seq" | "at"> & { at?: number };
 
 const MAX_EVENTS_PER_TASK = 500;
-/** 已释放缓冲的 seq 高水位最多记这么多个任务（超出丢最早释放的）；丢掉的任务重建后从 0 编号。 */
+/** 已释放缓冲的 seq 高水位最多记这么多个任务（超出丢最早释放的）；丢掉的任务重建时同无高水位，
+ * 从时间纪元起编。 */
 const MAX_RELEASED_SEQ_MARKS = 10_000;
 
 /** 日志里的 workspace 标识：路径 sha256 前 8 位（不可逆，同一路径稳定可对账）。
@@ -143,6 +144,15 @@ export function createLocalTaskApiResponder(deps: {
   /** taskId → 被释放缓冲的最后 seq：重建时从它之后接着编号，旧水位落在新缓冲起点之前即回 resync，
    * 不会把新一轮事件当成旧水位之后的事件静默跳过。重建时取走；按释放先后有界保留。 */
   const releasedSeqHighWater = new Map<string, number>();
+  /** 上一个时间纪元起点：没有高水位的新缓冲（首次建缓冲、Host 换进程或应用重启、高水位被淘汰）从
+   * max(当前毫秒时间, 上一个起点 + 1) 起编——本进程内严格递增，跨进程也大于旧进程里的编号，旧 after
+   * 必然落在新缓冲之外而回 resync。毫秒时间远小于 2^53，seq 在 JSON 中仍是安全整数。 */
+  let lastSeqEpoch = -1;
+
+  function nextSeqEpoch(): number {
+    lastSeqEpoch = Math.max(now(), lastSeqEpoch + 1);
+    return lastSeqEpoch;
+  }
   /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
   const reclaimingWorkspaces = new Map<string, Promise<void>>();
   /** 每个 workspace 的普通请求活动：inFlight 为在飞数，arrivals 为累计到达数（判定期间有新到达即不回收），
@@ -332,7 +342,7 @@ export function createLocalTaskApiResponder(deps: {
     if (existing) return existing;
     const buffer: TaskEventBuffer = {
       workspacePath,
-      seq: releasedSeqHighWater.get(taskId) ?? 0,
+      seq: releasedSeqHighWater.get(taskId) ?? nextSeqEpoch(),
       events: [],
       waiters: [],
       subscriptions: [],
@@ -611,9 +621,9 @@ export function createLocalTaskApiResponder(deps: {
       if (!meta) return { status: 404, body: { error: "task_not_found" } };
       // buffer 已存在走原逻辑（filter / resync 判定 / 长轮询）；不存在（含终态修剪或空闲回收
       // 释放后的懒重建）先 ensure，保证后续事件开始被收集，再按水位分流：重建的缓冲从释放时的
-      // 高水位接着编号，after 恰为高水位说明客户端没漏事件、照常跟；其余 after>0 的旧水位
-      // （含进程重启后高水位已丢）只能 resync（先 GET 对账，再从当前 nextSeq 重新跟）；after=0
-      // 即从当前 nextSeq 开始跟，无历史承诺。
+      // 高水位接着编号，after 恰为高水位说明客户端没漏事件、照常跟；没有高水位的从时间纪元起编
+      // （nextSeqEpoch）。其余 after>0 的旧水位一律 resync（先 GET 对账，再从当前 nextSeq 重新跟）；
+      // after=0 即从当前 nextSeq 开始跟，无历史承诺。
       const existingBuffer = buffers.get(op.taskId);
       if (!existingBuffer) {
         const rebuilt = ensureSubscriptions(taskService, op.workspacePath, op.taskId);
@@ -623,11 +633,11 @@ export function createLocalTaskApiResponder(deps: {
         return { status: 200, body: { events: [], nextSeq: rebuilt.seq } };
       }
       const buffer = existingBuffer;
-      // 客户端水位超过当前缓冲（重启后高水位丢失、或客户端自造水位）：无从判定，整体重同步。
+      // 客户端水位超过当前缓冲（时钟回拨后的新纪元、或客户端自造水位）：无从判定，整体重同步。
       if (op.after > buffer.seq) return { status: 200, body: { resync: true } };
       const events = buffer.events.filter((event) => event.seq > op.after);
       const nextSeq = buffer.seq;
-      // 客户端水位之后有事件已不在缓冲（最老事件已丢弃，或落在重建缓冲的起点之前）→ 整体重同步。
+      // 客户端水位之后有事件已不在缓冲（最老事件已丢弃，或落在重建缓冲 / 新纪元起点之前）→ 整体重同步。
       const firstRetainedSeq = buffer.events[0]?.seq ?? buffer.seq + 1;
       if (op.after > 0 && op.after < firstRetainedSeq - 1) {
         return { status: 200, body: { resync: true } };
