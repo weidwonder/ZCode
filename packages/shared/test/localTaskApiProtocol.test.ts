@@ -95,4 +95,22 @@ describe("本机任务 API 的 Host 消息 schema", () => {
   it("workspacePath 不得为空串", () => {
     expect(() => localTaskApiRequestOpSchema.parse({ kind: "list", workspacePath: "" })).toThrow();
   });
+
+  it("autoOpened 可省略，布尔值通过，非布尔拒绝，未知字段仍被 strict 拒绝", () => {
+    const base = {
+      type: "local-task-api-request",
+      requestId: "r1",
+      op: { kind: "list", workspacePath: "/ws" },
+    };
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse(base).success).toBe(true);
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: true }).success).toBe(
+      true,
+    );
+    expect(
+      hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, autoOpened: "yes" }).success,
+    ).toBe(false);
+    expect(hostLocalTaskApiRequestMessageSchema.safeParse({ ...base, extra: 1 }).success).toBe(
+      false,
+    );
+  });
 });

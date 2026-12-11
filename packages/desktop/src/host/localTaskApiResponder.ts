@@ -3,6 +3,7 @@
  * 长轮询都收敛在本文件；Main 只做传输与鉴权，不承载任务业务状态。 */
 import { randomUUID } from "node:crypto";
 import { IModelSelectionService, IZCodeTaskService, type ServiceCollection } from "@zcode/services";
+import { ZCODE_AGENT_PROVIDER } from "@zcode/shared";
 import type {
   HostLocalTaskApiRequestMessage,
   HostLocalTaskApiResponseMessage,
@@ -124,10 +125,12 @@ export function createLocalTaskApiResponder(deps: {
   const newUUID = deps.randomUUID ?? randomUUID;
   /** taskId → 事件缓冲；只对本 API 创建/查询过的任务缓冲事件。 */
   const buffers = new Map<string, TaskEventBuffer>();
-  /** 曾由本 API 触发 Main 自动打开的 workspace（只增不减：回收后 tab 仍在，后续请求会惰性
-   * 重新拉起 agent，仍需再次回收）。用户手动打开且从未被本 API 自动打开过的不入集合。 */
+  /** 曾由本 API 触发 Main 自动打开的 workspace；回收成功后移出，使用户之后手动重开的
+   * 同一目录不被误回收。用户手动打开且未被本 API 自动打开过的不入集合。 */
   const autoOpenedWorkspaces = new Set<string>();
   /** 自动打开 workspace → 空闲回收计时器。 */
+  /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
+  const reclaimingWorkspaces = new Map<string, Promise<void>>();
   const autoOpenedReclaimTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const reclaimDelayMs = deps.autoOpenedReclaimDelayMs ?? 300_000;
 
@@ -156,7 +159,25 @@ export function createLocalTaskApiResponder(deps: {
         scheduleAutoOpenedReclaim(workspacePath);
         return;
       }
-      await taskService.releaseWorkspacePreparation({ workspacePath, provider: "glm" });
+      // 检查通过到登记 reclaiming 之间没有 await：release 进行中到达的请求必能看到它并等待，
+      // 不会撞上正在销毁的 runtime。
+      const releasing = taskService.releaseWorkspacePreparation({
+        workspacePath,
+        provider: ZCODE_AGENT_PROVIDER,
+      });
+      const settled = releasing.then(
+        () => undefined,
+        () => undefined,
+      );
+      reclaimingWorkspaces.set(workspacePath, settled);
+      try {
+        await releasing;
+        // 回收成功即解除标记：之后用户手动重开的同一目录不再被误回收；
+        // 之后再经本 API 自动打开会重新带标记。
+        autoOpenedWorkspaces.delete(workspacePath);
+      } finally {
+        reclaimingWorkspaces.delete(workspacePath);
+      }
     } catch (error) {
       deps.log?.(
         `local task api: reclaim auto-opened workspace failed: ${
@@ -588,6 +609,7 @@ export function createLocalTaskApiResponder(deps: {
 
   return {
     async handleRequest(msg) {
+      await reclaimingWorkspaces.get(msg.op.workspacePath);
       if (msg.autoOpened) autoOpenedWorkspaces.add(msg.op.workspacePath);
       if (autoOpenedWorkspaces.has(msg.op.workspacePath)) {
         scheduleAutoOpenedReclaim(msg.op.workspacePath);
