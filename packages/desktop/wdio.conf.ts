@@ -1,4 +1,18 @@
+import {
+  bindPrelaunchedElectronSession,
+  PrelaunchedElectronOwner,
+} from "#e2e/helpers/e2e-prelaunched-electron";
+import { startPreinstalledToolsRealFixture } from "#e2e/helpers/preinstalled-tools-real-fixture";
+import { startPreinstalledToolsRewriteFixture } from "#e2e/helpers/preinstalled-tools-rewrite-fixture";
+import { startPreinstalledToolsFaultFixture } from "#e2e/helpers/preinstalled-tools-fault-fixture";
+import {
+  startPreinstalledToolsFixture,
+  writeEmptyPreinstalledToolsCatalog,
+} from "#e2e/helpers/preinstalled-tools-fixture";
+import { seedSidebarRichContentFixture } from "./test/e2e/helpers/sidebar-rich-content-fixture.js";
 import { createConversationShareMockRoute } from "./test/e2e/helpers/conversation-share-mock-route.js";
+import { prepareTtftOtlpFixture } from "./test/e2e/helpers/ttft-otlp-fixture.js";
+import { resolveWindowsE2EMobileBrowserExecutable } from "./test/e2e/helpers/e2e-mobile-browser-executable.js";
 import {
   loadToolSearchResponses,
   toolSearchResponseStage,
@@ -22,12 +36,17 @@ import {
 /* eslint-disable max-lines -- WDIO 配置需要集中维护 Electron、Xvfb、代理和容器 demo 参数，拆开会让测试入口更难追踪。 */
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { tmpdir, userInfo } from "node:os";
+import {
+  resolveE2EChromedriverExecutable,
+  startE2EChromedriverServer,
+} from "./scripts/e2e-chromedriver-server.mjs";
 import {
   captureWorkspaceSources,
   withE2ESourceEvidence,
@@ -38,6 +57,7 @@ import {
   buildProviderResponsiveStartBalance,
 } from "./test/e2e/fixtures/provider-family-responsive.js";
 import {
+  findFixtureIndex,
   startUpstreamReplayServer,
   type UpstreamReplayServer,
 } from "./test/e2e/helpers/upstream-replay-server.js";
@@ -45,6 +65,7 @@ import {
   hasUpstreamCaseLocalReplayFixtureForWorker,
   resolveUpstreamE2EHttpMode,
   resolveUpstreamE2EHttpModeForWorker,
+  resolvePluginReplayFixturePaths,
   resolveUpstreamReplayFixturePaths as resolveUpstreamReplayFixturePathsFromContract,
   type UpstreamReplayFixtureMode,
 } from "./test/e2e/helpers/upstream-replay-fixture-resolution.js";
@@ -53,6 +74,7 @@ import {
   buildWindowsTaskkillArgs,
   createWindowsE2EHomeMarkerArg,
   listE2EProcessTreePids,
+  waitE2EDelay,
 } from "./test/e2e/helpers/e2e-process-cleanup.js";
 import {
   collectE2EWebDriverPageHandleCandidates,
@@ -63,29 +85,47 @@ import {
   PROJECT_UPGRADE_ORDER_SPEC,
   seedProjectUpgradeOrderFixture,
 } from "./test/e2e/helpers/project-upgrade-order-fixture.js";
-import { resolveAskUserQuestionClockScaleForWorker } from "./test/e2e/helpers/e2e-worker-environment.js";
+import {
+  isNativeKeychainCredentialSpec,
+  resolveAskUserQuestionClockScaleForWorker,
+  resolveE2ECredentialSecret,
+} from "./test/e2e/helpers/e2e-worker-environment.js";
 import {
   CODING_PLAN_TEAM_MOCK_BASE_URL_ENV,
   CODING_PLAN_UPGRADE_MOCK_BASE_URL_ENV,
   applyCodingPlanTeamMockEnv,
   applyCodingPlanUpgradeMockEnv,
+  applyZaiBusinessTeamMockEnv,
   clearCodingPlanTeamMockEnv,
   clearCodingPlanUpgradeMockEnv,
   shouldPrepareCodingPlanTeamMock,
   shouldReuseDesktopE2EBuild,
+  isOffPeakTeamPlanSpec,
 } from "./test/e2e/helpers/coding-plan-mock-env.js";
+import {
+  CN_UNLINKED_E2E_ZCODE_JWT,
+  buildCnUnlinkedProfileResponse,
+} from "./test/e2e/helpers/start-plan-cn-unlinked-fixture.js";
+import {
+  createCodingPlanDataPlaneResponse,
+  dataPlaneResponseHeaders,
+  type DataPlaneTurnFixture,
+} from "./test/e2e/helpers/coding-plan-data-plane-response.js";
 import {
   HIGHSPEED_MOCK_SCENARIO_ENV,
   resolveHighspeedE2EMockScenario,
 } from "./test/e2e/helpers/highspeed-mock-env.js";
 import { createE2ERendererBridgeRootHooks } from "./test/e2e/helpers/e2e-renderer-bridge-root-hook.js";
+import { resetDraftRegenerationResend } from "#e2e/helpers/draft-regeneration-resend";
 import { installHookTrustFixture } from "./test/e2e/helpers/hook-trust-fixture.js";
+import { installHookTrustWorktreeFixture } from "./test/e2e/helpers/hook-trust-worktree-fixture.js";
 import { resolveUpstreamModels } from "./test/e2e/helpers/upstream-recorded-models.js";
 import { runMeasuredE2ELifecyclePhase } from "./test/e2e/helpers/e2e-lifecycle-measurement.js";
 import { createE2ERunnerFinalizationGuard } from "./test/e2e/helpers/e2e-runner-finalization-guard.js";
 import { installHooksLifecycleFixture } from "./test/e2e/helpers/hooks-lifecycle-fixture.js";
 import { installStopToolResultsFixture } from "./test/e2e/helpers/stop-tool-results-fixture.js";
 import { installBashPrefixPermissionPnpmShim } from "./test/e2e/helpers/bash-prefix-permission-shim.js";
+import { installPdfPageLimitPdfinfoShim } from "./test/e2e/helpers/pdf-page-limit-fixture.js";
 import {
   applyE2EWorkerModelRetryEnv,
   applyE2EWorkerReplayProxyEnv,
@@ -97,16 +137,38 @@ import {
 } from "./test/e2e/helpers/e2e-worker-isolation.js";
 import { createE2EStartupCredentialSeed } from "./test/e2e/helpers/e2e-startup-credentials.js";
 import { seedRemoteOnboardingFixture } from "./test/e2e/helpers/remote-startup-profile.js";
+import {
+  installOfficialPluginCacheTemplate,
+  prepareOfficialPluginCacheTemplate,
+} from "./test/e2e/helpers/official-plugin-cache-prewarm.js";
 import { getE2EProviderEndpointEnv } from "#e2e/helpers/e2e-provider-endpoint";
 import { prepareOAuthCompletionRaceFixture } from "./test/e2e/helpers/oauth-completion-race-fixture.js";
 import { prepareWebRemoteControlAuthGateFixture } from "./test/e2e/helpers/web-remote-control-auth-gate-fixture.js";
 import { prepareAccessToken401Fixture } from "./test/e2e/helpers/access-token-401-fixture.js";
+import { prepareVoiceInputFixture } from "./test/e2e/helpers/asr-mock-server.js";
+import { prepareFeedbackApiFixture } from "./test/e2e/helpers/feedback-api-mock-server.js";
+import { prepareOfficialMcpAuthRoutingFixture } from "#e2e/helpers/mcp-official-auth-routing-fixture";
+import { prepareMcpFailureGuidanceFixture } from "#e2e/helpers/mcp-failure-guidance-fixture";
 import { createE2EReplayFixtureVariables } from "./test/e2e/helpers/e2e-runtime-paths.js";
 import { stageE2EAppOutput } from "./test/e2e/helpers/e2e-app-output-stage.js";
+import {
+  ensureSharedSnapshot,
+  fileSignature,
+  stageE2EAppOutputWithSharedRenderer,
+} from "./test/e2e/helpers/e2e-shared-stage-cache.js";
 import { withE2EDesktopBuildLock } from "./scripts/ensure-e2e-desktop-build.mjs";
-import { ensureSshRemoteReleaseAssets } from "./test/e2e/helpers/e2e-ssh-remote-release-assets.js";
+import { PREINSTALLED_ENTRY_SHIM_PROCESS_TIMEOUT_MS } from "./scripts/build-windows-preinstalled-entry-shim.mjs";
+import {
+  ensureSshRemoteReleaseAssets,
+  resolveSshRemoteReleaseScope,
+} from "./test/e2e/helpers/e2e-ssh-remote-release-assets.js";
+import {
+  listSpecsRequiringRemoteRelease,
+  REMOTE_RELEASE_DIR_ENV,
+} from "./test/e2e/helpers/e2e-remote-release-requirement.js";
 import {
   ASK_USER_QUESTION_E2E_CLOCK_SCALE_ENV,
+  BUILTIN_MODEL_PROVIDER_IDS,
   BIGMODEL_PROVIDER_ID,
   ZAI_PROVIDER_ID,
 } from "@zcode/shared";
@@ -128,8 +190,13 @@ import {
   type CodingPlanUpgradeMockServer,
 } from "./test/e2e/helpers/coding-plan-upgrade-mock-server.js";
 import {
+  resolveE2EMaxInstances,
+  resolveE2EScheduledSpecFiles,
+} from "./test/e2e/helpers/e2e-spec-resolution.js";
+import {
   MANUAL_REVIEW_SPEC_GLOB,
   hasRequiredSshE2EEnvironment,
+  isExplicitE2ESpecSelection,
   resolveEnvironmentGatedFormalSpecExcludes,
 } from "./scripts/e2e-formal-spec-selection.mjs";
 import {
@@ -165,7 +232,12 @@ import {
   type PluginCdnZipFixtureServer,
 } from "./test/e2e/helpers/plugin-cdn-zip-marketplace.js";
 import { E2EFailureArtifactCollector } from "./test/e2e/reporting/e2e-failure-artifacts.js";
-import { classifyError, createE2EReporter } from "./test/e2e/reporting/e2e-reporting.js";
+import {
+  classifyError,
+  createE2EReporter,
+  isSkippedWdioStatus,
+  resolveWdioTestStatus,
+} from "./test/e2e/reporting/e2e-reporting.js";
 import type { E2ELifecyclePhase } from "./test/e2e/reporting/e2e-reporting-types.js";
 import {
   DEFAULT_E2E_ELECTRON_INSTALL_TIMEOUT_MS,
@@ -184,6 +256,7 @@ import {
   SMALL_AGENT_WARMUP_SCENARIO,
   seedPassiveAgentStartupWorkspaces,
 } from "./test/e2e/helpers/passive-agent-startup-fixture.js";
+import { seedTurnNavigatorHistory } from "./test/e2e/helpers/turn-navigator-history-fixture.js";
 import { seedSessionHistoryFirstFixture } from "./test/e2e/helpers/session-history-first-fixture.js";
 import { seedTaskIndexRowAuthorityFixture } from "./test/e2e/helpers/task-list-row-authority-fixture.js";
 import { seedDeleteAllArchivedTasksFixture } from "./test/e2e/helpers/delete-all-archived-tasks-fixture.js";
@@ -205,6 +278,7 @@ const E2E_LOCAL_ENV_FILES = [
 // Bug 根因：Electron 二进制预检曾早于本地 E2E env 加载，缺包修复因此绕过镜像、
 // 代理、证书和缓存配置。所有读取 process.env 的 runner 初始化都必须位于该调用之后。
 loadE2ELocalEnv();
+let preinstalledToolsFixture: Awaited<ReturnType<typeof startPreinstalledToolsFixture>> | undefined;
 const BUILD_DESKTOP_AGENT_SCRIPT = resolve(REPO_ROOT, "scripts/build-desktop-agent-cli.mjs");
 const ZCODE_CLI_ENTRYPOINT = resolve(REPO_ROOT, "apps/zcode-cli/packages/cli/dist/zcode.cjs");
 const E2E_HOME_DIR = resolve(
@@ -291,13 +365,12 @@ const ELECTRON_APP_BINARY_PATH =
     installTimeoutMs: E2E_ELECTRON_INSTALL_TIMEOUT_MS,
     repoRoot: REPO_ROOT,
   });
-const UPSTREAM_PROVIDER_SPEC = "./test/e2e/upstream-provider.test.ts";
-const TURN_STEER_PROBE_SPEC =
-  "./test/e2e/conversation-session/manual-review/pending/conversation-session-turn-steer-probe.test.ts";
+const UPSTREAM_PROVIDER_SPEC = "./test/e2e/infrastructure/smoke/upstream-provider.test.ts";
 const PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC = "plugin-no-git-github-archive.test.ts";
 const GIT_COMMIT_DIALOG_UI_FLOW_SPEC = "git-commit-dialog-ui-flow.test.ts";
 const OAUTH_CREDENTIAL_RECOVERY_SPEC = "oauth-credential-recovery.test.ts";
 const JWT_EXPIRY_REAUTHENTICATION_SPEC = "jwt-expiry-reauthentication.test.ts";
+const AGENT_ALWAYS_BACKGROUND_SPEC = "conversation-session-agent-always-background.test.ts";
 const SUBAGENT_CODING_PLAN_LOGIN_CATALOG_STALE_SPEC =
   "subagent-coding-plan-login-catalog-stale.test.ts";
 const SUBAGENT_CODING_PLAN_LOGIN_CATALOG_STALE_MODE = "subagent-login-catalog-stale";
@@ -313,13 +386,20 @@ const MODEL_PROVIDER_REGRESSION_GAPS_SPEC =
   "conversation-session-model-provider-regression-gaps.test.ts";
 // 只借用这套 fixture 的「多 workspace 已恢复」启动态来做 workspace 切换，不断言 agent 预热行为。
 const BROWSER_CROSS_WORKSPACE_CLOSE_SPEC = "browser-tab-close-cross-workspace.test.ts";
+const BROWSER_CROSS_WORKSPACE_ATTACHMENT_SPEC =
+  "browser-tab-attachment-restore-cross-workspace.test.ts";
 const WORKSPACE_REMOVAL_RUNTIME_RELEASE_SPEC = "workspace-removal-runtime-release.test.ts";
+// Agent Browser Use 对话 + 两个已恢复 workspace：验证 tab 关闭后别的 workspace 的残留壳不留下出声 guest。
+const BROWSER_USE_AGENT_TAB_CLOSED_RESIDUAL_GUEST_SPEC =
+  "conversation-session-browser-use-agent-tab-closed-residual-guest.test.ts";
 const AGENT_WARMUP_FIXTURE_SPECS = [
   PASSIVE_AGENT_STARTUP_SPEC,
   AGENT_WARMUP_LIFECYCLE_SPEC,
   AGENT_WARMUP_SMALL_SET_SPEC,
   PROVIDER_SAVE_DORMANT_AGENT_SPEC,
   BROWSER_CROSS_WORKSPACE_CLOSE_SPEC,
+  BROWSER_CROSS_WORKSPACE_ATTACHMENT_SPEC,
+  BROWSER_USE_AGENT_TAB_CLOSED_RESIDUAL_GUEST_SPEC,
   WORKSPACE_REMOVAL_RUNTIME_RELEASE_SPEC,
   MODEL_PROVIDER_REGRESSION_GAPS_SPEC,
 ] as const;
@@ -327,6 +407,8 @@ const AGENT_WARMUP_FIXTURE_SPECS = [
 const SMALL_AGENT_WARMUP_SPECS = [
   AGENT_WARMUP_SMALL_SET_SPEC,
   BROWSER_CROSS_WORKSPACE_CLOSE_SPEC,
+  BROWSER_CROSS_WORKSPACE_ATTACHMENT_SPEC,
+  BROWSER_USE_AGENT_TAB_CLOSED_RESIDUAL_GUEST_SPEC,
   WORKSPACE_REMOVAL_RUNTIME_RELEASE_SPEC,
   MODEL_PROVIDER_REGRESSION_GAPS_SPEC,
 ] as const;
@@ -336,6 +418,7 @@ const GIT_REVIEW_ENTRY_SPEC = "conversation-session-git-review-entry.test.ts";
 const WINDOWS_AGENT_METRIC_PROBE_ABSENCE_SPEC = "windows-agent-metric-probe-absence.test.ts";
 const HOOKS_LIFECYCLE_SPEC = "conversation-session-hooks-lifecycle.test.ts";
 const HOOK_TRUST_SPEC = "conversation-session-hook-trust.test.ts";
+const HOOK_TRUST_WORKTREE_SPEC = "conversation-session-hook-trust-worktree.test.ts";
 const E2E_PROVIDER_ID = "e2e-upstream";
 const E2E_PROVIDER_ALTERNATE_PROVIDER_ID = "e2e-upstream-alt";
 const E2E_PROVIDER_ALTERNATE_PROVIDER_NAME = "Upstream E2E Alt";
@@ -355,6 +438,10 @@ const SUBAGENT_RUNTIME_CATALOG_PROVIDER_ID = "e2e-claude-runtime-catalog";
 const SUBAGENT_RUNTIME_CATALOG_PROVIDER_NAME = "Claude Runtime Catalog E2E";
 const SUBAGENT_RUNTIME_CATALOG_MODEL = "claude-opus-4-8";
 const SUBAGENT_RUNTIME_CATALOG_AGENT_NAME = "e2e-claude-catalog-reviewer";
+const APP_CONTROL_CREATE_SESSION_REASONING_LEVEL_SPEC =
+  "app-control-create-session-reasoning-level.test.ts";
+const PLUGIN_EXTENSION_SESSIONS_REASONING_LEVEL_SPEC =
+  "plugin-extension-sessions-reasoning-level.test.ts";
 const OFFPEAK_SUBAGENT_MODEL_INHERITANCE_SPEC =
   "conversation-session-offpeak-subagent-model-inheritance.test.ts";
 const OFFPEAK_INVALID_TICKET_SPEC = "conversation-session-off-peak-invalid-ticket.test.ts";
@@ -379,6 +466,10 @@ const CODING_PLAN_MODEL_SSE_BODY =
   'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
   'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}\n\n' +
   'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+const codingPlanDefaultDataPlaneResponse = createCodingPlanDataPlaneResponse(null, {
+  fallbackBody: CODING_PLAN_MODEL_SSE_BODY,
+  title: { id: "coding-plan-e2e-title", text: '{"title":"Coding Plan E2E"}' },
+});
 const E2E_AUTH_PROVIDER_ID = "zai";
 const E2E_AUTH_TOKEN = "e2e-oauth-token";
 const E2E_USER_PROFILE = {
@@ -453,6 +544,7 @@ const DESKTOP_PACKAGE_JSON = JSON.parse(
   readFileSync(resolve(DESKTOP_DIR, "package.json"), "utf-8"),
 ) as { devDependencies?: Record<string, string> };
 const ELECTRON_VERSION = DESKTOP_PACKAGE_JSON.devDependencies?.electron ?? "";
+let e2eChromedriverServer: Awaited<ReturnType<typeof startE2EChromedriverServer>> | undefined;
 const PNPM_COMMAND = "pnpm";
 const E2E_ELECTRON_APP_QUIT_TIMEOUT_MS =
   readPositiveIntegerEnv("ZCODE_E2E_ELECTRON_APP_QUIT_TIMEOUT_MS") ?? 1000;
@@ -513,9 +605,6 @@ const configuredE2EWorkerNetworkEnv = {
 const upstreamProviderSpecRequested = process.argv
   .concat(requestedE2ESpecs)
   .some((arg) => arg.includes("upstream-provider.test.ts"));
-const turnSteerProbeSpecRequested = process.argv
-  .concat(requestedE2ESpecs)
-  .some((arg) => arg.includes("conversation-session-turn-steer-probe.test.ts"));
 const manualReviewSpecRequested = process.argv
   .concat(requestedE2ESpecs)
   .some((arg) => arg.replaceAll("\\", "/").includes("/manual-review/"));
@@ -544,11 +633,10 @@ const configuredE2ESpecs =
       : upstreamProviderSpecRequested
         ? [UPSTREAM_PROVIDER_SPEC]
         : ["./test/e2e/**/*.test.ts"];
+// 调度前校验：worker 共用 .e2e-home 与账号 mock，只支持串行（见 resolveE2EMaxInstances）。
+const e2eMaxInstances = resolveE2EMaxInstances(process.env);
 const pluginNoGitGitHubArchiveE2E = configuredE2ESpecs.some((spec) =>
   spec.includes(PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC),
-);
-const workspacePluginRemoteExplicitSyncE2E = configuredE2ESpecs.some((spec) =>
-  spec.includes("conversation-session-plugin-remote-explicit-sync-workspace.test.ts"),
 );
 const e2eReporter = createE2EReporter({
   repoRoot: REPO_ROOT,
@@ -566,6 +654,22 @@ if (!E2E_RUN_ID) {
 }
 const E2E_RUN_CACHE_DIR = resolve(DESKTOP_DIR, ".e2e-cache", E2E_RUN_ID);
 const E2E_APP_OUTPUT_DIR = resolve(E2E_RUN_CACHE_DIR, "app");
+// 复用构建（测试池、CI 子 shard）时桌面产物和 CLI 整轮不变：renderer 和官方插件缓存模板按内容签名
+// 只准备一次，之后的批次直接用（见 test/e2e/helpers/e2e-shared-stage-cache.ts）。现场构建、源码证据、
+// 正式包和 ZCODE_E2E_SHARED_STAGE=0 时维持按 runId 各备一份。
+const E2E_SHARED_STAGE_DIR = resolve(DESKTOP_DIR, ".e2e-cache", "shared");
+// 只看 launcher 和 worker 进程一定相同的环境变量：worker 也要算出同一个模板路径。
+// 不用 shouldReuseDesktopE2EBuild：它还看 onPrepare 才下发给 worker 的 mock 端口，两边会算得不一样。
+const E2E_SHARED_STAGE =
+  process.env.ZCODE_E2E_SKIP_BUILD === "1" &&
+  process.env.ZCODE_E2E_SKIP_AGENT_BUILD === "1" &&
+  process.env.ZCODE_E2E_SOURCE_EVIDENCE !== "1" &&
+  process.env.ZCODE_E2E_SHARED_STAGE !== "0" &&
+  !E2E_PACKAGED_APP_BINARY_PATH;
+const E2E_SHARED_PLUGIN_CACHE_KEY = E2E_SHARED_STAGE ? fileSignature(ZCODE_CLI_ENTRYPOINT) : null;
+const E2E_OFFICIAL_PLUGIN_CACHE_TEMPLATE_HOME = E2E_SHARED_PLUGIN_CACHE_KEY
+  ? resolve(E2E_SHARED_STAGE_DIR, "official-plugin-cache", E2E_SHARED_PLUGIN_CACHE_KEY)
+  : resolve(E2E_RUN_CACHE_DIR, "official-plugin-cache-home");
 const E2E_APP_ENTRY_POINT = resolve(E2E_APP_OUTPUT_DIR, "main/index.js");
 const E2E_APP_RENDERER_ASSETS_DIR = resolve(E2E_APP_OUTPUT_DIR, "renderer/assets");
 const E2E_REMOTE_ASSET_VERSION = String(
@@ -604,15 +708,31 @@ process.env.ZCODE_DATA_BASE_DIR = E2E_HOME_DIR;
 process.env.ZCODE_DESKTOP_APPLICATION_NAME = "ZCode E2E";
 process.env.ZCODE_DESKTOP_HOME_DIR = E2E_HOME_DIR;
 process.env.ZCODE_DESKTOP_USE_ELECTRON_DEFAULT_USER_DATA = "1";
+// 修复原因：从 ZCode 客户端拉起的 shell 里带有应用自身环境（ZCODE_ENV=production、
+// ZCODE_BASE_URL=https://zcode.z.ai）。它们会被 onPrepare 的 agent 构建读走并固化进产物，
+// 让 E2E 打到生产域、忽略 settings 里的 endpoint，fixture mock server 收不到请求。
+// 桌面包的归一在 ensure-e2e-desktop-build 内完成，这里保证 WDIO 侧构建链路一致。
+process.env.ZCODE_ENV = "test";
+delete process.env.ZCODE_BASE_URL;
+delete process.env.ZCODE_RUNTIME_ENV;
 // Bugfix: renderer E2E store bridge 只能由 WDIO 进程显式打开，避免 ZCODE_ENV=test 的产品测试环境暴露全局可变 store。
 process.env.VITE_ZCODE_E2E_STORE_BRIDGE = "1";
 // Bugfix: e2e session 由 Chromedriver 管理调试端口；禁用主进程开发态固定的 9229，
 // 避免和本机已打开的 ZCode Dev 冲突后出现空白窗口并卡在 session 创建阶段。
 process.env.ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT = "1";
+// 修复原因：Windows CI runner 未安装 Chrome，手机 Web 用例的 `channel: "chrome"` 启动失败；
+// 未显式配置时回退到本机 Chrome/Edge，worker 继承该变量后各 spec 无需单独处理。
+if (process.platform === "win32" && !process.env.ZCODE_E2E_MOBILE_BROWSER_EXECUTABLE?.trim()) {
+  const mobileBrowserExecutable = resolveWindowsE2EMobileBrowserExecutable();
+  if (mobileBrowserExecutable) {
+    process.env.ZCODE_E2E_MOBILE_BROWSER_EXECUTABLE = mobileBrowserExecutable;
+  }
+}
 
 let upstreamCaptureProxy: E2ENetworkCaptureProxy | null = null;
 let upstreamReplayServer: UpstreamReplayServer | null = null;
 let codingPlanTeamMockServer: Server | null = null;
+let offPeakTeamGateway: { port: number; origin: string; close(): Promise<void> } | null = null;
 let codingPlanTeamMockBaseUrl = "";
 let codingPlanDataPlaneProxy: E2ENetworkCaptureProxy | null = null;
 let codingPlanUpgradeMockServer: CodingPlanUpgradeMockServer | null = null;
@@ -620,12 +740,23 @@ let modelContextBudgetConfigMockServer: ModelContextBudgetConfigMockServer | nul
 let dynamicWorkflowConfigMockServer: DynamicWorkflowConfigMockServer | null = null;
 let clientScenesMockServer: ClientScenesMockServer | null = null;
 let stopOAuthCompletionRaceFixture: (() => Promise<void>) | null = null;
+let stopTtftOtlpFixture: (() => Promise<void>) | null = null;
 let stopWebRemoteControlAuthGateFixture: (() => Promise<void>) | null = null;
 let stopAccessToken401Fixture: (() => Promise<void>) | null = null;
+let stopVoiceInputFixture: (() => Promise<void>) | null = null;
+let stopFeedbackApiFixture: (() => Promise<void>) | null = null;
+let stopOfficialMcpAuthRoutingFixture: (() => Promise<void>) | null = null;
+let stopMcpFailureGuidanceFixture: (() => Promise<void>) | null = null;
 let pluginCdnZipFixtureServer: PluginCdnZipFixtureServer | null = null;
 let upstreamE2EBaseUrl: string = e2eProviderPreset.baseUrl;
 let e2eRunnerExitWatchdog: ReturnType<typeof setTimeout> | null = null;
 let currentE2EElectronAppPid: number | null = null;
+let prelaunchedElectronOwner: PrelaunchedElectronOwner | undefined;
+async function disposeOwnedElectron() {
+  const current = prelaunchedElectronOwner;
+  prelaunchedElectronOwner = undefined;
+  await current?.dispose();
+}
 let currentE2EWorkerSpecs: string[] = [];
 let currentE2EBeforeSessionError: unknown = null;
 let e2eFailureArtifacts: E2EFailureArtifactCollector | null = null;
@@ -761,16 +892,23 @@ function readConfiguredUpstreamReplayFixturePaths() {
     .map((item) => resolve(REPO_ROOT, item));
 }
 
-function resolveUpstreamReplayFixturePaths(specs: string[] = []) {
+async function resolveUpstreamReplayFixturePaths(specs: string[] = []) {
   const configured = readConfiguredUpstreamReplayFixturePaths();
+  const mode = readUpstreamReplayFixtureMode();
   return resolveUpstreamReplayFixturePathsFromContract({
     caseFixtureDir: UPSTREAM_CONVERSATION_SESSION_REPLAY_FIXTURE_DIR,
     caseManifestDir: UPSTREAM_CONVERSATION_SESSION_CASE_MANIFEST_DIR,
     commonFixturePath: UPSTREAM_COMMON_REPLAY_FIXTURE_PATH,
     configuredFixturePaths: configured,
     legacyFixturePaths: LEGACY_UPSTREAM_REPLAY_FIXTURE_PATHS,
-    mode: readUpstreamReplayFixtureMode(),
-    pluginFixturePaths: resolvePluginReplayFixturePaths(specs),
+    mode,
+    pluginFixturePaths:
+      configured || mode === "strict-case-local"
+        ? []
+        : await resolvePluginReplayFixturePaths({
+            fixtureRoot: UPSTREAM_REPLAY_FIXTURE_ROOT,
+            specs,
+          }),
     specs,
   });
 }
@@ -783,17 +921,6 @@ function readUpstreamReplayFixtureMode(): UpstreamReplayFixtureMode {
   throw new Error(
     `Unsupported E2E_PROVIDER_REPLAY_FIXTURE_MODE=${mode}. Expected compatible or strict-case-local.`,
   );
-}
-
-function resolvePluginReplayFixturePaths(specs: string[]): string[] {
-  const fixtureDirs: string[] = [];
-  if (workerSpecsContain(specs, "plugin-mcp-skill")) {
-    fixtureDirs.push(resolve(UPSTREAM_REPLAY_FIXTURE_ROOT, "plugin-mcp-skill"));
-  }
-  if (workerSpecsContain(specs, "plugin-management-")) {
-    fixtureDirs.push(resolve(UPSTREAM_REPLAY_FIXTURE_ROOT, "plugin-management"));
-  }
-  return fixtureDirs.filter(existsSync);
 }
 
 function readPositiveIntegerEnv(name: string): number | undefined {
@@ -922,6 +1049,13 @@ function prepareDesktopAppBuild() {
     console.log(`[e2e] using packaged app: ${E2E_PACKAGED_APP_BINARY_PATH}`);
     return;
   }
+  // Bug 根因：Windows 上 Agent CLI 只能经过 zcode-runtime-host.exe 启动，而下面的
+  // build:no-runtime-assets 不产出它，Windows CI 全部 case 报 runtime host missing /
+  // slash 目录为空。复用构建（ZCODE_E2E_SKIP_BUILD）也必须检查，产物不受 out stamp 保护。
+  ensureWindowsRuntimeHost();
+  // Bug 原因：轻量构建不产出预装入口 shim，Windows 安装到运行检查时才失败。
+  // 在复用判断之前准备，避免旧 out 存在但本机原生资源缺失时进入 case。
+  ensureWindowsPreinstalledEntryShim();
   // 修复原因：WDIO 配置会先被 esbuild 解析，CI 可执行字符串必须保持 ASCII 引号。
   // shard 的 mock 端口在父构建后才分配；有网页 mock 时必须按当前端口重建编译期 origin。
   if (shouldReuseDesktopE2EBuild(process.env)) {
@@ -936,10 +1070,46 @@ function prepareDesktopAppBuild() {
   assertDesktopE2EBuildReady("onPrepare build");
 }
 
-function runPnpmWorkspaceCommand(args: string[], options?: { timeoutMs?: number }) {
+// 非 Windows 由脚本 --if-windows 跳过；--ensure 按源码摘要复用已有产物，只在缺失或过期时调用 CMake。
+// 调用方持有 E2E build 锁，分片 runner 不会并发写同一个 bundled-tools 目录。
+function ensureWindowsRuntimeHost() {
+  execFileSync(
+    process.execPath,
+    [resolve(REPO_ROOT, "scripts/build-windows-runtime-host.mjs"), "--if-windows", "--ensure"],
+    { cwd: REPO_ROOT, env: createPnpmChildEnv(), stdio: "inherit" },
+  );
+}
+
+function ensureWindowsPreinstalledEntryShim() {
+  if (process.platform !== "win32") return;
+  const targetArch = (process.env.ZCODE_TARGET_ARCH ?? process.arch).toLowerCase();
+  // 分片父进程已准备缓存；child 只校验并取得独立副本，不能再次编译共享产物。
+  const mode = shouldReuseDesktopE2EBuild(process.env) ? "--check" : "--ensure";
+  execFileSync(
+    process.execPath,
+    [
+      resolve(REPO_ROOT, "packages/desktop/scripts/build-windows-preinstalled-entry-shim.mjs"),
+      mode,
+      "--stage-dir",
+      resolve(E2E_RUN_CACHE_DIR, "bundled-tools", `win32-${targetArch}`, "preinstalled-entry-shim"),
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: createPnpmChildEnv(),
+      stdio: "inherit",
+      timeout: PREINSTALLED_ENTRY_SHIM_PROCESS_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    },
+  );
+}
+
+function runPnpmWorkspaceCommand(
+  args: string[],
+  options?: { timeoutMs?: number; env?: Record<string, string> },
+) {
   execFileSync(PNPM_COMMAND, args, {
     cwd: REPO_ROOT,
-    env: createPnpmChildEnv(),
+    env: { ...createPnpmChildEnv(), ...options?.env },
     stdio: "inherit",
     // Bug 根因：prepare:remote-assets 会在 CI 上下载 node 二进制并串行构建多个包，
     // 无 timeout 时一旦下载/构建挂死，wdio onPrepare 会一直占住专用 runner 直到 job
@@ -971,36 +1141,17 @@ async function stageDesktopE2EAppOutput() {
   // 按 runId 复制不可变应用产物，让 E2E 与并行开发进程彻底隔离。
   // 使用写时复制降低多 shard 的准备成本；不能使用共享 inode 的硬链接，否则类型检查
   // 原地覆盖 out/host 时会同时破坏已经启动的隔离副本。
-  await stageE2EAppOutput(DESKTOP_BUILD_OUTPUT_DIR, E2E_APP_OUTPUT_DIR);
-  if (
-    hasRequiredSshE2EEnvironment(process.env) ||
-    process.env.ZCODE_E2E_SSH_HOST?.trim() ||
-    process.env.ZCODE_E2E_SSH_A_HOST?.trim() ||
-    process.env.ZCODE_E2E_SSH_B_HOST?.trim()
-  ) {
-    // Bug 根因：CI 只有 build:remote:assets job 产出 mock-cdn/releases/<version>，且跑在通用
-    // macos runner 槽位；conversation e2e 在专用 runner 上，mock-cdn 工作区持久化目录互不
-    // 相通，版本 bump 后专用 runner 必然缺新版本 release，直接 fatal 会把每次升级变成
-    // CI-only 失败。改为缺目录时自动跑 prepare:remote-assets（幂等），产出后仍缺失才
-    // fail-closed。
-    // Bug 根因：packages/desktop 的 prepare:remote-assets 已随 legacy asset pipeline 一并删除，
-    // `pnpm --filter @zcode/desktop prepare:remote-assets` 会以 ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT
-    // 失败并让所有 SSH E2E 在 onPrepare 阶段 fatal；必须调用根 package.json 的
-    // prepare:remote-assets（→ @zcode/server-cli stage:remote-assets）。runPnpmWorkspaceCommand
-    // 的 cwd 固定为 REPO_ROOT，直接传脚本名即可命中根脚本。
-    ensureSshRemoteReleaseAssets({
-      releaseDir: E2E_REMOTE_RELEASE_SOURCE_DIR,
-      prepareReleaseAssets: () =>
-        runPnpmWorkspaceCommand(["prepare:remote-assets"], {
-          // 防挂死上限：冷缓存全量 prepare 约 10 分钟，给到 30 分钟只兑现在「彻底卡死」时
-          // 让 onPrepare 失败退出，正常慢路径不受影响。
-          timeoutMs: 30 * 60 * 1000,
-        }),
+  if (E2E_SHARED_STAGE && process.platform === "win32") {
+    // Windows 没有写时复制，整份复制 out 要 11s；renderer（6650 个文件、141MB）运行时只读，
+    // 按签名共享一份，main 等小目录照常复制（用例会往 main 里写启动文件）。
+    const staged = await stageE2EAppOutputWithSharedRenderer({
+      sourceDir: DESKTOP_BUILD_OUTPUT_DIR,
+      destinationDir: E2E_APP_OUTPUT_DIR,
+      cacheRoot: resolve(E2E_SHARED_STAGE_DIR, "renderer"),
     });
-    // Bug 根因：dual-SSH case 只配置 A/B target；若这里只识别 common host，就不会把
-    // 当前源码构建的 remote release 放进 runId 隔离目录，远端会继续复用同版本的旧
-    // server bundle，并用旧协议 schema 拒绝 enabledSource 等新字段。
-    await stageE2EAppOutput(E2E_REMOTE_RELEASE_SOURCE_DIR, E2E_REMOTE_RELEASE_OUTPUT_DIR);
+    console.log(`[e2e] renderer ${staged.reused ? "复用" : "新建"}共享快照 ${staged.renderer}`);
+  } else {
+    await stageE2EAppOutput(DESKTOP_BUILD_OUTPUT_DIR, E2E_APP_OUTPUT_DIR);
   }
   if (!existsSync(E2E_APP_ENTRY_POINT)) {
     throw new Error(`[e2e] staged desktop main entrypoint missing: ${E2E_APP_ENTRY_POINT}`);
@@ -1008,6 +1159,86 @@ async function stageDesktopE2EAppOutput() {
   if (!isRendererE2EStoreBridgeCompiled(E2E_APP_RENDERER_ASSETS_DIR)) {
     throw new Error("[e2e] staged renderer is missing VITE_ZCODE_E2E_STORE_BRIDGE=1");
   }
+}
+
+/**
+ * 按本轮调度的 spec 准备并 stage SSH remote release；不需要时跳过，也不记录计时阶段。
+ * 规格见 docs/testing/conversation-session-automatic-e2e-ci.md「SSH remote assets 自动准备」。
+ */
+async function prepareSshRemoteReleaseForRun(
+  specs: string[],
+  agentBundleBuiltThisRun: boolean,
+): Promise<void> {
+  if (
+    !hasRequiredSshE2EEnvironment(process.env) &&
+    !process.env.ZCODE_E2E_SSH_HOST?.trim() &&
+    !process.env.ZCODE_E2E_SSH_A_HOST?.trim() &&
+    !process.env.ZCODE_E2E_SSH_B_HOST?.trim()
+  ) {
+    return;
+  }
+  // Bug 根因：过去只要 runner 配置了 SSH 环境变量就准备。CI 的 SSH 凭据是项目级变量，
+  // 只改普通 spec 的 MR（2026-11-17 job 1143279，6 个 spec 均不用 SSH）也会因提交回执不匹配
+  // 重建全部平台的远端包并多构建一轮 agent。改为只看本轮调度 spec 的 import 关系；
+  // 判定漏掉的用例由 ssh-remote-p0 的配置入口兜底失败。
+  const requiredSpecs = await listSpecsRequiringRemoteRelease({
+    desktopDir: DESKTOP_DIR,
+    specFiles: resolveE2EScheduledSpecFiles({
+      baseDir: DESKTOP_DIR,
+      exclude: config.exclude ?? [],
+      specs,
+    }),
+  });
+  if (requiredSpecs.length === 0) {
+    console.log("[e2e] no scheduled spec needs the SSH remote release; skipping remote assets");
+    return;
+  }
+  console.log(
+    `[e2e] ${requiredSpecs.length} scheduled spec(s) need the SSH remote release, e.g. ${requiredSpecs[0]}`,
+  );
+  // 与桌面构建同一把锁：mock-cdn/releases/<version> 是工作区共享目录，并行 runner 不能同时重建。
+  await measureE2ELifecyclePhase("prepare:remote-release", { specs: requiredSpecs }, () =>
+    withE2EDesktopBuildLock({}, async () => {
+      // Bug 根因：CI 只有 build:remote:assets job 产出 mock-cdn/releases/<version>，且跑在通用
+      // macos runner 槽位；conversation e2e 在专用 runner 上，mock-cdn 工作区持久化目录互不
+      // 相通，版本 bump 后专用 runner 必然缺新版本 release，直接 fatal 会把每次升级变成
+      // CI-only 失败。改为缺目录时自动跑 prepare:remote-assets（幂等），产出后仍缺失才
+      // fail-closed。
+      // Bug 根因：packages/desktop 的 prepare:remote-assets 已随 legacy asset pipeline 一并删除，
+      // `pnpm --filter @zcode/desktop prepare:remote-assets` 会以 ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT
+      // 失败并让所有 SSH E2E 在 onPrepare 阶段 fatal；必须调用根 package.json 的
+      // prepare:remote-assets（→ @zcode/server-cli stage:remote-assets）。runPnpmWorkspaceCommand
+      // 的 cwd 固定为 REPO_ROOT，直接传脚本名即可命中根脚本。
+      // 本机 Docker runner 声明「只需 Linux」时，helper 改读 descriptor 判断两个 Linux 目标，
+      // 并只调用 `ZCODE_ENV=test pnpm prepare:remote-assets:linux`；未声明时行为不变。
+      await ensureSshRemoteReleaseAssets({
+        releaseDir: E2E_REMOTE_RELEASE_SOURCE_DIR,
+        buildRevision: process.env.CI_COMMIT_SHA,
+        scope: resolveSshRemoteReleaseScope(process.env),
+        // Bug 根因：stage:remote-assets 第一个 target 会再跑一次 build-desktop-agent-cli.mjs，
+        // 与 prepareZCodeAgentServer 的构建脚本、环境完全相同，一次运行构建两轮 agent。
+        // 只有本轮 onPrepare 真实构建过 agent 才让打包器复用（评审 CR-01 第二轮）：
+        // ZCODE_E2E_SKIP_AGENT_BUILD=1 只检查入口存在，bundle 可能来自旧构建，必须由打包器重建。
+        agentBundleBuiltThisRun,
+        prepareReleaseAssets: (request) =>
+          runPnpmWorkspaceCommand([request.script, ...request.args], {
+            // 防挂死上限：冷缓存全量 prepare 约 10 分钟，给到 30 分钟只兑现在「彻底卡死」时
+            // 让 onPrepare 失败退出，正常慢路径不受影响。
+            timeoutMs: 30 * 60 * 1000,
+            env: request.env,
+          }),
+      });
+      // Bug 根因：dual-SSH case 只配置 A/B target；若这里只识别 common host，就不会把
+      // 当前源码构建的 remote release 放进 runId 隔离目录，远端会继续复用同版本的旧
+      // server bundle，并用旧协议 schema 拒绝 enabledSource 等新字段。
+      await stageE2EAppOutput(E2E_REMOTE_RELEASE_SOURCE_DIR, E2E_REMOTE_RELEASE_OUTPUT_DIR);
+    }),
+  );
+  // worker 的兜底检查只认 onPrepare 下发的目录：runnerEnv 是传给 worker 的唯一可靠通道。
+  if (!config.runnerEnv) {
+    throw new Error("wdio config 缺少 runnerEnv，remote release 目录无法透传给 worker");
+  }
+  Object.assign(config.runnerEnv, { [REMOTE_RELEASE_DIR_ENV]: E2E_REMOTE_RELEASE_OUTPUT_DIR });
 }
 
 function isRendererE2EStoreBridgeCompiled(rendererAssetsDir: string) {
@@ -1048,11 +1279,12 @@ function createPnpmChildEnv() {
   };
 }
 
-function prepareZCodeAgentServer() {
+/** 返回本轮是否真实构建了 agent bundle；只检查入口存在的分支返回 false（见 prepareSshRemoteReleaseForRun）。 */
+function prepareZCodeAgentServer(): boolean {
   if (E2E_PACKAGED_APP_BINARY_PATH) {
     // 真正的 Preview 包必须使用随包 Agent，禁止测试 runner 注入源码入口掩盖漏打包。
     configureZCodeAgentServerEnv();
-    return;
+    return false;
   }
   if (process.env.ZCODE_E2E_SKIP_AGENT_BUILD === "1") {
     // 修复原因：Windows 全量 E2E 分片由父 runner 统一构建一次 agent；子 WDIO 若再次构建，
@@ -1062,7 +1294,7 @@ function prepareZCodeAgentServer() {
       throw new Error(`ZCode CLI entrypoint not found: ${ZCODE_CLI_ENTRYPOINT}`);
     }
     configureZCodeAgentServerEnv();
-    return;
+    return false;
   }
 
   // Bugfix: e2e 还在找仓库外的旧原生 zcode-agent binary，并调用已经删除的
@@ -1080,6 +1312,7 @@ function prepareZCodeAgentServer() {
   }
 
   configureZCodeAgentServerEnv();
+  return true;
 }
 
 function configureZCodeAgentServerEnv() {
@@ -1137,7 +1370,7 @@ async function startUpstreamE2EHttp(specs: string[] = []) {
   upstreamReplayServer = await startUpstreamReplayServer({
     artifactPath: UPSTREAM_CAPTURE_ARTIFACT_PATH,
     fixtureVariables: createE2EReplayFixtureVariables(E2E_HOME_DIR),
-    fixturePaths: resolveUpstreamReplayFixturePaths(specs),
+    fixturePaths: await resolveUpstreamReplayFixturePaths(specs),
   });
   upstreamE2EBaseUrl = upstreamReplayServer.baseUrl;
   process.env.E2E_PROVIDER_CAPTURE_MODE = "replay";
@@ -1174,12 +1407,14 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     if (await isCodingPlanTeamMockAlive(preparedBaseUrl)) {
       codingPlanTeamMockBaseUrl = preparedBaseUrl;
       applyCodingPlanTeamMockEnv(process.env, preparedBaseUrl);
+      applyZaiBusinessTeamMockEnv(process.env, preparedBaseUrl, specs);
       return;
     }
     delete process.env[CODING_PLAN_TEAM_MOCK_BASE_URL_ENV];
   }
   if (codingPlanTeamMockServer) {
     applyCodingPlanTeamMockEnv(process.env, codingPlanTeamMockBaseUrl);
+    applyZaiBusinessTeamMockEnv(process.env, codingPlanTeamMockBaseUrl, specs);
     return;
   }
   if (process.env.WDIO_WORKER_ID !== undefined) {
@@ -1197,16 +1432,52 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     | "model-provider-plan-surface" = "default";
   let subagentOAuthTokenIssued = false;
   let modelProviderCatalogMode: "full" | "partial" | "unavailable" = "full";
+  // 项目 Token 断网恢复（PTN）：短寿命 PAT 让模型请求必须重新签发；断网时直接断开连接，
+  // Host fetch 得到无 HTTP 响应的传输失败（project_token_network_error），与真实断网同类。
+  let projectTokenLifetimeSeconds = 600;
+  let projectTokenNetworkDown = false;
+  let projectTokenIssueAttempts = 0;
+  let projectTokenDroppedAttempts = 0;
+  let projectTokenLatestExpiresAtMs = 0;
+  // 用例经 /__e2e/coding-plan/client-configs 追加的公开配置（如草稿模型迁移规则）；
+  // case-mode 重置时清空，不跨用例残留。
+  let extraClientConfigs: Record<string, unknown> = {};
   let presentation: EntitlementPresentation | undefined;
   let scenario: "personalOnly" | "teamOnly" | "both" = "both";
-  // Bug 回归：Start Plan 独立 case 需要 billing/balance 返回 Start Plan 权益与模型，
-  // 让体验套餐和 Coding Plan 从首启就真实共存；mock 只在 onPrepare 创建一次，
-  // 必须在创建时固定该模式，后续 worker 共享同一个 server 状态。
-  const startIndependent = workerSpecsContain(
-    specs,
-    "conversation-session-start-plan-independent.test.ts",
-  );
-  let providerResponsive = startIndependent;
+  // launcher 收到的 specs 可能是 glob，必须看展开后的文件。
+  // Bugfix（mac conversation job，2026-11-16）：ZCODE_E2E_SPEC 常是目录 glob，按文件名判断恒为 false。
+  // 网关只能由 launcher 持有（worker 退出后不能存活），所以按展开后的整批文件决定是否启动；
+  // 是否向当前 worker 下发 Team 闲时灰度另由 case-mode 按 worker 设置（offPeakTeamConfig）。
+  if (
+    isOffPeakTeamPlanSpec(
+      resolveE2EScheduledSpecFiles({ baseDir: DESKTOP_DIR, exclude: [], specs: [...specs] }),
+    )
+  ) {
+    // 通用产品 mock 会替换成个人假凭证，无法验证 Team。只在测试进程替代 HTTP 服务端。
+    const { startOffPeakMockGateway, createServiceLogger } = await import("@zcode/services/node");
+    offPeakTeamGateway = await startOffPeakMockGateway(
+      {
+        logger: createServiceLogger("e2e-offpeak-team", { isDebugEnabled: false }),
+        resolveUpstream: async () => {
+          throw new Error("Team E2E 不允许访问真实上游");
+        },
+      },
+      {
+        port: 0,
+        readyDelayMs: 0,
+        readyTtlMs: 600000,
+        activeMs: 600000,
+        scenario: "foreground-subagents",
+      },
+    );
+    process.env.ZCODE_OFFPEAK_MOCK_PORT = String(offPeakTeamGateway.port);
+  }
+  // Start Plan 独立 case 需要 billing/balance 从首启就返回 Start Plan 权益与模型；
+  // 由每个 worker 在 Electron 启动前经 case-mode 设置，见 configureCodingPlanTeamMockForSpecs。
+  let providerResponsive = false;
+  // Bugfix（评审 CR-01）：灰度原先取 launcher 的整批判定，同批非 Team 用例也会收到
+  // offPeak.enable_offpeak_task=true，单跑与批跑配置不同。改为每个 worker 经 case-mode 重置。
+  let offPeakTeamConfig = false;
   let faultMode:
     | "none"
     | "optionalActivity"
@@ -1224,7 +1495,8 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     | "fiveHourUse"
     | "multiFiveHourUse"
     | "multiFiveHourUseLagging"
-    | "urgentOpportunity" = "none";
+    | "urgentOpportunity"
+    | "weekToggle" = "none";
   let resetScenarioStartedAt = Date.now();
   let resetOpportunityGranted = false;
   let resetUseAccepted = false;
@@ -1239,6 +1511,9 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
   // multiFiveHourUseLagging（QR-E2E-15）：在 multiFiveHourUse 基础上，/use 核销结果延迟
   // RESET_USE_VISIBLE_LAG_MS 才在 /status 可见；窗口内 /status 返回核销前快照（上一张 used_at）。
   const RESET_USE_VISIBLE_LAG_MS = 600;
+  // weekToggle（QR-E2E-16）：FIVE_HOUR、WEEK 各 1 张；WEEK 是否在 /status 里可见由测试经
+  // /__e2e/coding-plan/reset-week-available 切换，模拟周机会被别处核销后又重新发放。
+  let resetWeekAvailable = true;
   let resetMultiLag: {
     usedAt: number | null;
     usedCount: number;
@@ -1252,13 +1527,37 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     path: string;
     query: Record<string, string>;
   }> = [];
-  const shareMockRoute = createConversationShareMockRoute();
+  const shareMockRoute = await createConversationShareMockRoute();
   codingPlanTeamMockServer = createServer(async (request, response) => {
     if (await shareMockRoute(request, response)) return;
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (offPeakTeamGateway && url.pathname.startsWith("/api/v1/off-peak/")) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const headers = Object.fromEntries(
+        Object.entries(request.headers).flatMap(([key, value]) =>
+          typeof value === "string" && !["host", "connection", "content-length"].includes(key)
+            ? [[key, value]]
+            : [],
+        ),
+      );
+      const upstream = await fetch(new URL(request.url!, offPeakTeamGateway.origin), {
+        method: request.method,
+        headers,
+        ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+      });
+      response.writeHead(upstream.status, Object.fromEntries(upstream.headers));
+      response.end(Buffer.from(await upstream.arrayBuffer()));
+      return;
+    }
     if (url.pathname === "/__e2e/coding-plan/case-mode" && request.method === "POST") {
       presentation = undefined;
-      const body = await readRequestJson<{ mode?: typeof caseMode }>(request);
+      const body = await readRequestJson<{
+        mode?: typeof caseMode;
+        offPeakTeam?: boolean;
+        providerResponsive?: boolean;
+        projectTokenLifetimeSeconds?: unknown;
+      }>(request);
       caseMode =
         body.mode === SUBAGENT_CODING_PLAN_LOGIN_CATALOG_STALE_MODE
           ? SUBAGENT_CODING_PLAN_LOGIN_CATALOG_STALE_MODE
@@ -1266,10 +1565,23 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
             ? "model-provider-plan-surface"
             : "default";
       subagentOAuthTokenIssued = false;
+      // Bugfix（mac conversation job，2026-11-16）：原先只在 onPrepare 按 launcher 的 specs 判断，
+      // glob 运行时恒为 false，推荐弹窗不出现；用例经 scenario 改过的值也会漏到后续 worker。
+      providerResponsive = body.providerResponsive === true;
+      offPeakTeamConfig = body.offPeakTeam === true;
       modelProviderCatalogMode = "full";
+      extraClientConfigs = {};
       scenario =
         caseMode === SUBAGENT_CODING_PLAN_LOGIN_CATALOG_STALE_MODE ? "personalOnly" : "both";
       faultMode = "none";
+      projectTokenLifetimeSeconds =
+        typeof body.projectTokenLifetimeSeconds === "number" && body.projectTokenLifetimeSeconds > 0
+          ? body.projectTokenLifetimeSeconds
+          : 600;
+      projectTokenNetworkDown = false;
+      projectTokenIssueAttempts = 0;
+      projectTokenDroppedAttempts = 0;
+      projectTokenLatestExpiresAtMs = 0;
       resetScenario = "none";
       resetScenarioStartedAt = Date.now();
       resetOpportunityGranted = false;
@@ -1281,6 +1593,35 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
       resetMultiLag = null;
       requests.length = 0;
       writeJson(response, { mode: caseMode, ok: true });
+      return;
+    }
+    if (url.pathname === "/__e2e/coding-plan/client-configs" && request.method === "POST") {
+      const body = await readRequestJson<{ configs?: unknown }>(request);
+      if (!body.configs || typeof body.configs !== "object" || Array.isArray(body.configs)) {
+        writeJson(response, { code: 400, msg: "configs must be an object" }, 400);
+        return;
+      }
+      extraClientConfigs = body.configs as Record<string, unknown>;
+      writeJson(response, { ok: true });
+      return;
+    }
+    if (url.pathname === "/__e2e/coding-plan/project-token") {
+      if (request.method === "POST") {
+        const body = await readRequestJson<{ lifetimeSeconds?: unknown; networkDown?: unknown }>(
+          request,
+        );
+        if (typeof body.lifetimeSeconds === "number" && body.lifetimeSeconds > 0)
+          projectTokenLifetimeSeconds = body.lifetimeSeconds;
+        if (typeof body.networkDown === "boolean") projectTokenNetworkDown = body.networkDown;
+      }
+      writeJson(response, {
+        ok: true,
+        lifetimeSeconds: projectTokenLifetimeSeconds,
+        networkDown: projectTokenNetworkDown,
+        issueAttempts: projectTokenIssueAttempts,
+        droppedAttempts: projectTokenDroppedAttempts,
+        latestExpiresAtMs: projectTokenLatestExpiresAtMs,
+      });
       return;
     }
     if (url.pathname === "/__e2e/coding-plan/team-health" && request.method === "GET") {
@@ -1340,7 +1681,8 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
         body.resetScenario === "fiveHourUse" ||
         body.resetScenario === "multiFiveHourUse" ||
         body.resetScenario === "multiFiveHourUseLagging" ||
-        body.resetScenario === "urgentOpportunity"
+        body.resetScenario === "urgentOpportunity" ||
+        body.resetScenario === "weekToggle"
           ? body.resetScenario
           : "none";
       resetOpportunityGranted = false;
@@ -1351,8 +1693,15 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
       resetMultiUsedKeys.clear();
       resetMultiUnread = false;
       resetMultiLag = null;
+      resetWeekAvailable = true;
       requests.length = 0;
       writeJson(response, { ok: true, resetScenario });
+      return;
+    }
+    if (url.pathname === "/__e2e/coding-plan/reset-week-available" && request.method === "POST") {
+      const body = await readRequestJson<{ available?: unknown }>(request);
+      resetWeekAvailable = body.available === true;
+      writeJson(response, { ok: true, available: resetWeekAvailable });
       return;
     }
     if (url.pathname === "/__e2e/coding-plan/reset-confirm-use" && request.method === "POST") {
@@ -1385,6 +1734,22 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
       path: url.pathname,
       query: Object.fromEntries(url.searchParams.entries()),
     });
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/oauth/profile" &&
+      request.headers.authorization === `Bearer ${CN_UNLINKED_E2E_ZCODE_JWT}`
+    ) {
+      // 国内新账号没有注册 BigModel：profile 成功返回主体，但没有 bigmodel 关联块。
+      writeJson(response, buildCnUnlinkedProfileResponse());
+      return;
+    }
+
+    if (presentation && request.method === "GET" && url.pathname === "/coding-plan/credits") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><html><body>Credits website entry fixture</body></html>");
+      return;
+    }
 
     if (presentation) {
       const fixture = presentationResponse(url.pathname, presentation);
@@ -1429,18 +1794,43 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
           );
           return;
         }
+        // 原因：模型目录与团队套餐目录是两份事实；缺少套餐静态目录会让 Composer
+        // 隐去已订阅团队，Automation 的原始 Registry 菜单却仍然可见。
+        const catalogPayload = {
+          ...MODEL_PROVIDER_CATALOG_PAYLOAD,
+          data: {
+            ...MODEL_PROVIDER_CATALOG_PAYLOAD.data,
+            configs: {
+              ...requestSecurityClientConfig(),
+              codingPlanStaticTeamProducts: {
+                [BUILTIN_MODEL_PROVIDER_IDS.bigmodelIndividualCodingPlan]: [
+                  {
+                    productId: "product-team-a",
+                    productName: "Team",
+                    tier: "PRO",
+                    subscribeMode: "CONTINUOUS",
+                    subscribePeriod: "MONTHLY",
+                    purchaseMethodName: "Monthly",
+                    priceCurrency: "CNY",
+                    payAmount: 598,
+                  },
+                ],
+              },
+            },
+          },
+        };
         if (modelProviderCatalogMode === "partial") {
           writeJson(response, {
-            ...MODEL_PROVIDER_CATALOG_PAYLOAD,
+            ...catalogPayload,
             data: {
-              ...MODEL_PROVIDER_CATALOG_PAYLOAD.data,
-              builtinModels: MODEL_PROVIDER_CATALOG_PAYLOAD.data.builtinModels.slice(0, 1),
-              builtinProviders: MODEL_PROVIDER_CATALOG_PAYLOAD.data.builtinProviders.slice(0, 1),
+              ...catalogPayload.data,
+              builtinModels: catalogPayload.data.builtinModels.slice(0, 1),
+              builtinProviders: catalogPayload.data.builtinProviders.slice(0, 1),
             },
           });
           return;
         }
-        writeJson(response, MODEL_PROVIDER_CATALOG_PAYLOAD);
+        writeJson(response, catalogPayload);
         return;
       }
     }
@@ -1520,7 +1910,9 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     ) {
       writeJson(
         response,
-        buildProviderResponsiveStartBalance(startIndependent ? "GLM-5.2" : undefined),
+        // 推荐依赖目标模型的真实额度；与 SIP 使用的当前模型保持一致。
+        // GLM-5-Turbo 已退役，Start balance 固定返回 GLM-5.3，不再按本轮 specs 切换模型。
+        buildProviderResponsiveStartBalance("GLM-5.3"),
       );
       return;
     }
@@ -1546,21 +1938,8 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     ) {
       // 计划交叉用例需要一份确定的 Start Plan 权益；普通 Coding Plan 用例仍按
       // 自己的订阅接口判定，不把 Start 权益泄漏到其他 spec。
-      writeJson(response, {
-        code: 0,
-        data: {
-          plans: [
-            {
-              plan_id: "zcode-v3-start-plan",
-              name: "ZCode V3 Start Plan",
-              status: "active",
-            },
-          ],
-          balances: [],
-        },
-        msg: "",
-        success: true,
-      });
+      // 仅有 plan 元信息、没有模型额度不会形成可执行 Start 候选。
+      writeJson(response, buildProviderResponsiveStartBalance("GLM-5.2"));
       return;
     }
 
@@ -1603,7 +1982,9 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
                 [{ expire_at: Date.now() + 120_000 }]
               : [{ expire_at: resetScenarioStartedAt + 3_600_000 }];
       const availableWeekResets =
-        resetScenario === "existingMultiple" || resetScenario === "fiveHourUse"
+        resetScenario === "existingMultiple" ||
+        resetScenario === "fiveHourUse" ||
+        (resetScenario === "weekToggle" && resetWeekAvailable)
           ? [{ expire_at: resetScenarioStartedAt + 86_400_000 }]
           : [];
       writeJson(response, {
@@ -1673,7 +2054,11 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
         code: 0,
         success: true,
         data: {
-          configs: requestSecurityClientConfig(),
+          configs: {
+            ...requestSecurityClientConfig(),
+            ...(offPeakTeamConfig ? { offPeak: { enable_offpeak_task: true } } : {}),
+            ...extraClientConfigs,
+          },
         },
       });
       return;
@@ -1687,10 +2072,30 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     }
 
     if (url.pathname === "/api/anthropic/v1/messages") {
-      response.writeHead(200, {
-        "content-type": "text/event-stream; charset=utf-8",
-      });
-      response.end(CODING_PLAN_MODEL_SSE_BODY);
+      const requestBody = await readRequestJson<{ stream?: boolean }>(request);
+      const body = JSON.stringify(requestBody);
+      const limitCode = presentation?.modelLimitError;
+      // 该场景只拒绝测试轮次，标题旁路仍使用正常回复。
+      if (limitCode && requestBody.stream && body.includes(`E2E_CREDITS_QUOTA_${limitCode}`)) {
+        const message =
+          limitCode === "3009"
+            ? "model concurrency limit exceeded"
+            : `Quota ${limitCode} resets at 09:30.`;
+        writeJson(
+          response,
+          {
+            error: {
+              type: "rate_limit_error",
+              code: limitCode,
+              message: `[${limitCode}][${message}][e2e-credits-quota]`,
+            },
+          },
+          429,
+        );
+        return;
+      }
+      response.writeHead(200, codingPlanDefaultDataPlaneResponse.headers(body));
+      response.end(codingPlanDefaultDataPlaneResponse.body(body));
       return;
     }
 
@@ -1778,13 +2183,21 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
     }
 
     if (request.method === "POST" && url.pathname.endsWith("/access_tokens")) {
+      projectTokenIssueAttempts++;
+      if (projectTokenNetworkDown) {
+        projectTokenDroppedAttempts++;
+        request.socket.destroy();
+        return;
+      }
       // 原因：账号 Provider 已改用项目 Token；旧夹具只返回长期 Key，使个人权益一直 unknown。
       const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-      const expiresAt = Math.floor(Date.now() / 1000) + 600;
+      const expiresIn = projectTokenLifetimeSeconds;
+      const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
+      projectTokenLatestExpiresAtMs = Math.max(projectTokenLatestExpiresAtMs, expiresAt * 1000);
       const token = `${encode({ alg: "HS256", typ: "JWT", sign_type: "SIGN" })}.${encode({ token_use: "project_access", api_key: "e2e-key", exp: expiresAt })}.e2e-signature`;
       writeJson(response, {
         code: 200,
-        data: { enable: true, accessToken: token, tokenType: "Bearer", expiresIn: 600, expiresAt },
+        data: { enable: true, accessToken: token, tokenType: "Bearer", expiresIn, expiresAt },
       });
       return;
     }
@@ -2108,6 +2521,7 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
   const address = codingPlanTeamMockServer.address() as AddressInfo;
   codingPlanTeamMockBaseUrl = `http://127.0.0.1:${address.port}`;
   applyCodingPlanTeamMockEnv(process.env, codingPlanTeamMockBaseUrl);
+  applyZaiBusinessTeamMockEnv(process.env, codingPlanTeamMockBaseUrl, specs);
 }
 
 async function isCodingPlanTeamMockAlive(baseUrl: string): Promise<boolean> {
@@ -2135,8 +2549,25 @@ async function configureCodingPlanTeamMockForSpecs(specs: string[]) {
     : isModelProviderPlanSurfaceSpec(specs)
       ? "model-provider-plan-surface"
       : "default";
+  const providerResponsive = workerSpecsContain(
+    specs,
+    "conversation-session-start-plan-independent.test.ts",
+  );
+  // PTN 用例需要从 Electron 首启就签发短寿命 PAT；用例内重启会再次经 case-mode 重置，
+  // 只能随 spec 下发，否则启动期缓存的长寿命 PAT 会让断网走旧 PAT 降级。
+  const projectTokenLifetimeSeconds = workerSpecsContain(
+    specs,
+    "conversation-session-project-token-network-retry.test.ts",
+  )
+    ? 3
+    : undefined;
   const response = await fetch(`${baseUrl}/__e2e/coding-plan/case-mode`, {
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({
+      mode,
+      offPeakTeam: isOffPeakTeamPlanSpec(specs),
+      providerResponsive,
+      projectTokenLifetimeSeconds,
+    }),
     headers: { "content-type": "application/json" },
     method: "POST",
     signal: AbortSignal.timeout(2_000),
@@ -2147,6 +2578,8 @@ async function configureCodingPlanTeamMockForSpecs(specs: string[]) {
 }
 
 async function stopCodingPlanTeamMock() {
+  await offPeakTeamGateway?.close();
+  offPeakTeamGateway = null;
   if (codingPlanTeamMockServer) {
     await new Promise<void>((resolveStop) => {
       codingPlanTeamMockServer?.close(() => resolveStop());
@@ -2175,12 +2608,8 @@ const HIGHSPEED_DATA_PLANE_FIXTURE_PATHS = [
   "test/e2e/fixtures/upstream/conversation-session/conversation-session-highspeed-card-draw-timeout.json",
   "test/e2e/fixtures/upstream/conversation-session/conversation-session-highspeed-card-draw-miss.json",
   "test/e2e/fixtures/upstream/conversation-session/conversation-session-highspeed-card-fallback-unlocks-model.json",
+  "test/e2e/fixtures/upstream/auth-config/highspeed-owner-ui-race.json",
 ];
-
-interface DataPlaneTurnFixture {
-  match: { lastUserMessageIncludes: string[] };
-  response: { body: string };
-}
 
 async function readDataPlaneTurnFixtures(path: string): Promise<DataPlaneTurnFixture[]> {
   return (
@@ -2190,42 +2619,16 @@ async function readDataPlaneTurnFixtures(path: string): Promise<DataPlaneTurnFix
   ).fixtures;
 }
 
-/**
- * Account 数据面按最后一条 user message 的标记回放 case-local 固定响应；
- * 非流式请求是标题 sidecar（generateText），统一返回固定标题。
- */
-function createDataPlaneTurnResponder(
-  fixtures: readonly DataPlaneTurnFixture[],
-  options: { fallbackBody: string; title: { id: string; text: string } },
-) {
-  return (requestBody: string) => {
-    const request = JSON.parse(requestBody) as {
-      stream?: boolean;
-      messages?: Array<{ role: string; content: unknown }>;
-    };
-    if (request.stream !== true)
-      return JSON.stringify({
-        id: options.title.id,
-        type: "message",
-        role: "assistant",
-        model: "GLM-5.2",
-        content: [{ type: "text", text: options.title.text }],
-        stop_reason: "end_turn",
-        usage: { input_tokens: 10, output_tokens: 4 },
-      });
-    const messages = request.messages ?? [];
-    const lastUser = JSON.stringify(
-      messages.findLast((message) => message.role === "user")?.content,
-    );
-    return (
-      fixtures.find((fixture) =>
-        fixture.match.lastUserMessageIncludes.every((marker) => lastUser?.includes(marker)),
-      )?.response.body ?? options.fallbackBody
-    );
-  };
-}
+/** MCP 回放的命中次数按 session 计；修复前复用代理时沿用上一 session 的次数，重试时 fixture 被提前耗尽。 */
+const mcpFixtureCounts = new Map<string, number>();
+/** 回放未命中时返回的 SSE 错误；修复前在请求 end 监听器里 throw，异常落在 runner 进程而不是用例里。 */
+const MCP_FIXTURE_MISS_BODY = `event: error\ndata: ${JSON.stringify({
+  type: "error",
+  error: { type: "invalid_request_error", message: "No matching MCP data-plane fixture" },
+})}\n\n`;
 
 async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
+  mcpFixtureCounts.clear();
   // 数据面按当前 worker 启动；混合批次中的 ToolSearch 不影响其他账号用例。
   if (!shouldPrepareCodingPlanTeamMock(specs)) return;
   // ToolSearch 的多轮应答使用主 capture proxy，避免两个代理覆盖同一网络设置。
@@ -2236,25 +2639,6 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
     }
     return;
   }
-  // SR87 的真实请求走 Account 数据面，而非 上游 代理；必须让本例的
-  // case-local fixture 真正供该数据面使用，不能只登记一份永远不命中的回放文件。
-  const modelResponseBody = specs.some((spec) =>
-    spec.includes("conversation-session-model-provider-effective-selection.test.ts"),
-  )
-    ? (
-        JSON.parse(
-          await readFile(
-            resolve(
-              DESKTOP_DIR,
-              "test/e2e/fixtures/upstream/conversation-session/conversation-session-model-provider-effective-selection.json",
-            ),
-            "utf8",
-          ),
-        ) as {
-          fixtures: Array<{ response: { body: string } }>;
-        }
-      ).fixtures[0]!.response.body
-    : CODING_PLAN_MODEL_SSE_BODY;
   const startIndependentFixtures = specs.some((spec) =>
     spec.includes("conversation-session-start-plan-independent.test.ts"),
   )
@@ -2264,8 +2648,10 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
     : null;
   // Highspeed 抽卡 case 的每轮请求都走 Team Coding Plan 内建 HTTPS Endpoint（spec §7）；
   // 静态 body 无法区分轮次，多轮 case 会在首轮就误判完成，必须按轮次标记回放。
-  const highspeedFixtures = specs.some((spec) =>
-    spec.includes("conversation-session-highspeed-card"),
+  const highspeedFixtures = specs.some(
+    (spec) =>
+      spec.includes("conversation-session-highspeed-card") ||
+      spec.includes("highspeed-owner-ui-race.test.ts"),
   )
     ? (
         await Promise.all(
@@ -2273,9 +2659,59 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
         )
       ).flat()
     : null;
+  const mcpFixtures = specs.some((spec) =>
+    spec.includes("conversation-session-mcp-async-startup-wait.test.ts"),
+  )
+    ? await readDataPlaneTurnFixtures(
+        "test/e2e/fixtures/upstream/conversation-session/conversation-session-mcp-async-startup-wait.json",
+      )
+    : null;
+  // Local 仍走主 replay；Native 使用现有 Account HTTPS 捕获链路及同一份 case fixture。
+  const mcpResponse = mcpFixtures
+    ? (body: string) => {
+        const request = JSON.parse(body) as ToolSearchRequest;
+        // 历史会永久保留旧 marker；复用回放规则和次数约束，不能另按全文推断阶段。
+        const index = findFixtureIndex(
+          mcpFixtures,
+          { method: "POST", path: "/api/anthropic/v1/messages" },
+          body,
+          request,
+          mcpFixtureCounts,
+        );
+        const fixture = mcpFixtures[index];
+        if (!fixture) {
+          console.error("[e2e] No matching MCP data-plane fixture");
+          return MCP_FIXTURE_MISS_BODY;
+        }
+        mcpFixtureCounts.set(fixture.id, (mcpFixtureCounts.get(fixture.id) ?? 0) + 1);
+        return fixture.response.body;
+      }
+    : undefined;
   codingPlanDataPlaneProxy = await startE2ENetworkCaptureProxy({
     artifactPath: CODING_PLAN_DATA_PLANE_ARTIFACT_PATH,
     caDir: E2E_CODING_PLAN_DATA_PLANE_CA_DIR,
+    // SR87 直接取首条正文会绕过 matcher，把标题也返回为主请求 SSE；与受控流共用真实回放入口。
+    requestRedirects: specs.some(
+      (spec) =>
+        spec.includes("conversation-session-highspeed-queue-edit.test.ts") ||
+        spec.includes("conversation-session-model-provider-effective-selection.test.ts"),
+    )
+      ? [
+          {
+            host: "open.bigmodel.cn",
+            path: "/api/anthropic/v1/messages",
+            targetUrl: `${upstreamE2EBaseUrl}/messages`,
+          },
+        ]
+      : specs.some((spec) => spec.endsWith("coding-plan-entitlement-presentation.test.ts"))
+        ? [
+            {
+              host: "open.bigmodel.cn",
+              path: "/api/anthropic/v1/messages",
+              targetUrl: `${codingPlanTeamMockBaseUrl}/api/anthropic/v1/messages`,
+            },
+          ]
+        : [],
     responseMocks: [
       // 签名默认开启后，Account 用例的测试凭据也会发起握手；本地响应避免访问线上。
       {
@@ -2290,8 +2726,7 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
               host: "start154-e2e.invalid",
               method: "POST",
               path: "/v1/messages",
-              headers: { "content-type": "text/event-stream; charset=utf-8" },
-              body: createDataPlaneTurnResponder(startIndependentFixtures, {
+              ...createCodingPlanDataPlaneResponse(startIndependentFixtures, {
                 fallbackBody: CODING_PLAN_MODEL_SSE_BODY,
                 title: { id: "start154-title", text: "Start154 checks" },
               }),
@@ -2299,13 +2734,14 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
           ]
         : []),
       {
-        body: highspeedFixtures
-          ? createDataPlaneTurnResponder(highspeedFixtures, {
-              fallbackBody: modelResponseBody,
-              title: { id: "highspeed-title", text: '{"title":"Highspeed draw"}' },
-            })
-          : modelResponseBody,
-        headers: { "content-type": "text/event-stream; charset=utf-8" },
+        ...(mcpResponse
+          ? { body: mcpResponse, headers: dataPlaneResponseHeaders }
+          : highspeedFixtures
+            ? createCodingPlanDataPlaneResponse(highspeedFixtures, {
+                fallbackBody: CODING_PLAN_MODEL_SSE_BODY,
+                title: { id: "highspeed-title", text: '{"title":"Highspeed draw"}' },
+              })
+            : codingPlanDefaultDataPlaneResponse),
         host: "open.bigmodel.cn",
         method: "POST",
         path: "/api/anthropic/v1/messages",
@@ -2471,6 +2907,14 @@ async function startCodingPlanUpgradeE2EMock(
 // 避免创建落库唤醒 scheduler 后在 UI 来得及操作前就派发模型请求。
 async function startOffPeakE2EMock(specs: string[] = []): Promise<void> {
   const isOffPeakSpec = specs.some((spec) => spec.includes("off-peak") || spec.includes("offpeak"));
+  if (isOffPeakTeamPlanSpec(specs)) {
+    delete process.env.ZCODE_OFFPEAK_MOCK;
+    const port = Number(process.env.ZCODE_OFFPEAK_MOCK_PORT);
+    if (!port) throw new Error("Team 闲时 E2E 网关未由 launcher 准备");
+    await materializeOffPeakMockZCodeBuiltinProviderConfig(port, "GLM-5.3");
+    process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = E2E_OFFPEAK_ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
+    return;
+  }
   if (isOffPeakSpec) {
     process.env.ZCODE_OFFPEAK_MOCK = "1";
     process.env.ZCODE_OFFPEAK_MOCK_PORT = "45197";
@@ -2681,7 +3125,7 @@ async function startPluginCdnZipFixtureIfNeeded(specs: string[] = []) {
   if (!shouldUsePluginCdnZipMarketplaceFixture(specs)) {
     return;
   }
-  pluginCdnZipFixtureServer ??= await startPluginCdnZipFixtureServer();
+  pluginCdnZipFixtureServer ??= await startPluginCdnZipFixtureServer(specs);
 }
 
 async function stopPluginCdnZipFixture() {
@@ -2875,7 +3319,7 @@ async function waitForProcessesExit(pids: number[], timeoutMs: number) {
     if (pids.every((pid) => !isProcessAlive(pid))) {
       return true;
     }
-    await delay(100);
+    await waitE2EDelay(100);
   }
   return pids.every((pid) => !isProcessAlive(pid));
 }
@@ -3109,13 +3553,6 @@ function isProcessAliveError(error: unknown) {
   );
 }
 
-function delay(ms: number) {
-  return new Promise<void>((resolveDelay) => {
-    const timer = setTimeout(resolveDelay, Math.max(ms, 0));
-    timer.unref?.();
-  });
-}
-
 function writeE2ECleanupWarning(message: string) {
   process.stderr.write(`[desktop-e2e-cleanup] ${message}\n`);
 }
@@ -3187,18 +3624,37 @@ function forceFinalizeE2ERunnerFromGuard() {
 async function resetE2EHome(specs: string[] = []) {
   await removeE2EHomeWithRetry();
   mkdirSync(E2E_HOME_DIR, { recursive: true });
+  // 先拷官方插件缓存，再写各 spec 的 fixture，避免覆盖 fixture 自己写入的插件状态。
+  await installOfficialPluginCacheTemplate({
+    homeDir: E2E_HOME_DIR,
+    templateHome: E2E_OFFICIAL_PLUGIN_CACHE_TEMPLATE_HOME,
+  });
   seedE2EStartupState(specs);
   await seedRemoteOnboardingFixture({
     // 营销弹窗会抢占首次引导的焦点；该套件从已完成引导的账号开始，独立验证弹窗交付。
     enabled:
       process.env.ZCODE_E2E_REMOTE_PROFILE === "1" ||
-      specs.some((spec) => spec.endsWith("ui-shell/marketing-touch-delivery.test.ts")),
+      specs.some((spec) => spec.endsWith("ui-shell/marketing/marketing-touch-delivery.test.ts")),
     specs,
     appConfigDir: E2E_APP_CONFIG_DIR,
     userId: E2E_USER_PROFILE.id,
   });
   if (workerSpecsContain(specs, PROJECT_UPGRADE_ORDER_SPEC)) {
     await seedProjectUpgradeOrderFixture(E2E_HOME_DIR, E2E_APP_SETTINGS_FILE);
+  }
+  if (specs.some((spec) => spec.endsWith("sidebar-rich-content-performance.test.ts"))) {
+    await seedSidebarRichContentFixture({
+      cliEntryPoint: ZCODE_CLI_ENTRYPOINT,
+      e2eHomeDir: E2E_HOME_DIR,
+      workspacePath: resolve(E2E_HOME_DIR, "ZCodeProject"),
+    });
+  }
+  if (specs.some((spec) => spec.endsWith("conversation-session-v4-turn-navigator.test.ts"))) {
+    await seedTurnNavigatorHistory({
+      cliEntryPoint: ZCODE_CLI_ENTRYPOINT,
+      e2eHomeDir: E2E_HOME_DIR,
+      workspacePath: resolve(E2E_HOME_DIR, "ZCodeProject"),
+    });
   }
   if (usesProviderReadinessColdStartFixture(specs) || usesGitReviewEntryFixture(specs)) {
     // SP13 必须在 Host 打开 tasks-index 前同时预置真实 task row 与可打开的
@@ -3237,13 +3693,16 @@ async function resetE2EHome(specs: string[] = []) {
   seedE2EPluginCdnZipMarketplace(specs);
   seedE2EPluginMcpSkillInstalledPlugins(specs);
   seedE2EPluginMcpSkillState(specs);
-  seedE2EWorkspacePluginState(specs);
-  seedE2EBuiltinWorkspacePluginDisable(specs);
+  await seedE2EWorkspacePluginState(specs);
+  await seedE2EBuiltinWorkspacePluginDisable(specs);
   seedE2EBuiltInSubagentModelOverrides(specs);
+  seedE2EBuiltInSubagentDefaultsRevision(specs);
   seedE2ESubagentProfiles(specs);
   await seedE2EGitReviewEntryWorkspace(specs);
   seedE2EGitCommitDialogWorkspace(specs);
-  if (specs.some((spec) => spec.includes("conversation-session-history-first.test.ts"))) {
+  if (
+    specs.some((spec) => /conversation-session-history-first(?:-migration)?\.test\.ts$/.test(spec))
+  ) {
     await seedSessionHistoryFirstFixture({
       cliEntryPoint: ZCODE_CLI_ENTRYPOINT,
       e2eHomeDir: E2E_HOME_DIR,
@@ -3251,6 +3710,9 @@ async function resetE2EHome(specs: string[] = []) {
       providerId: e2eProviderPreset.providerId,
       modelId: e2eProviderPreset.model,
       thoughtLevel: readE2EThoughtLevel(),
+      legacyTitleHandoff: specs.some((spec) =>
+        spec.endsWith("conversation-session-history-first-migration.test.ts"),
+      ),
     });
   }
   if (specs.some((spec) => spec.includes(HOOKS_LIFECYCLE_SPEC))) {
@@ -3267,6 +3729,10 @@ async function resetE2EHome(specs: string[] = []) {
     // 同上：workspace 级 hook trust fixture 必须在首个 agent 进程冷启动前落盘，
     // 否则 SessionStart 软门禁不会在首轮 turn 生效（HK05 的 pending banner 前提）。
     await installHookTrustFixture();
+  }
+  if (specs.some((spec) => spec.includes(HOOK_TRUST_WORKTREE_SPEC))) {
+    // 同上：源仓库任务的 SessionStart 软门禁依赖冷启动前已提交的 Hook 与未提交的脚本修改。
+    await installHookTrustWorktreeFixture();
   }
 }
 
@@ -3287,7 +3753,7 @@ async function removeE2EHomeWithRetry() {
       // 修复原因：Windows 会短暂保留 SQLite WAL/SHM 文件句柄；先兜底清掉遗留 Electron/host，
       // 再退避重试，避免 beforeSession 因上一轮 app 退出慢而重置失败。
       await cleanupE2EElectronProcesses(`beforeSession-remove-home-attempt-${attempt + 1}`);
-      await delay(E2E_HOME_REMOVE_RETRY_DELAYS_MS[attempt] ?? 0);
+      await waitE2EDelay(E2E_HOME_REMOVE_RETRY_DELAYS_MS[attempt] ?? 0);
     }
   }
 }
@@ -3312,6 +3778,7 @@ function seedE2EPluginCdnZipMarketplace(specs: string[] = []) {
     e2eHomeDir: E2E_HOME_DIR,
     server: pluginCdnZipFixtureServer,
     lastUpdated: resolvePluginCdnZipMarketplaceLastUpdated(specs),
+    localCatalog: specs.some((spec) => spec.includes("agent-plugin-discovery.test.ts")),
   });
 }
 
@@ -3330,7 +3797,12 @@ function seedE2EPluginMcpSkillInstalledPlugins(specs: string[] = []) {
       : "installed-plugins.disabled.template.json";
   const fixturePath = resolve(DESKTOP_DIR, "test/e2e/fixtures/plugin-mcp-skill", templateName);
   const pluginRoot = resolve(DESKTOP_DIR, "test/e2e/fixtures/plugin-mcp-skill/e2e-plugin-mcp-ping");
-  const template = readFileSync(fixturePath, "utf-8").replaceAll("__INSTALL_PATH__", pluginRoot);
+  // 修复原因：Windows 路径的反斜杠直接拼进 JSON 字符串会成为非法转义（如 `\U`），
+  // installed_plugins.json 解析失败后插件安装记录整体丢失；必须按 JSON 字符串编码替换。
+  const template = readFileSync(fixturePath, "utf-8").replaceAll(
+    '"__INSTALL_PATH__"',
+    JSON.stringify(pluginRoot),
+  );
   // pluginStorageRoot = <home>/.zcode/cli/plugins
   const targetDir = resolve(E2E_STORAGE_ROOT, "cli/plugins");
   mkdirSync(targetDir, { recursive: true });
@@ -3392,14 +3864,16 @@ function seedE2EStartupState(specs: string[] = []) {
   )
     ? SMALL_AGENT_WARMUP_SCENARIO
     : PASSIVE_AGENT_STARTUP_SCENARIO;
-  const modelProviderRegressionFixture = workerSpecsContain(
-    specs,
+  // 默认工作区 + dormant workspace 并存的启动态：模型回归缺口 spec 与 Agent tab 残留 guest spec
+  // 都需要在 legacy 默认工作区里跑对话，再经侧栏切到另一个已恢复的 workspace。
+  const defaultPlusDormantWorkspacesFixture = [
     MODEL_PROVIDER_REGRESSION_GAPS_SPEC,
-  );
+    BROWSER_USE_AGENT_TAB_CLOSED_RESIDUAL_GUEST_SPEC,
+  ].some((marker) => workerSpecsContain(specs, marker));
   const passiveWorkspacePaths = agentWarmupFixture
     ? seedPassiveAgentStartupWorkspaces(E2E_HOME_DIR, agentWarmupScenario.workspaceCount)
     : [];
-  if (modelProviderRegressionFixture) {
+  if (defaultPlusDormantWorkspacesFixture) {
     // 模型回归缺口 spec 既需要 dormant workspace 切换，也需要 legacy 默认工作区
     // 供 provider/replay helper 初始化；两者都放进同一份 lastWorkspaceSession，避免
     // 测试直接绕过用户可见的侧栏入口注入 workspace。
@@ -3427,7 +3901,7 @@ function seedE2EStartupState(specs: string[] = []) {
         providerFamilyDomain: shouldUseBigmodelAuth ? "bigmodel" : "zai",
         providerFamilyDomainMigrated: true,
         providerFamilyDomainUpdatedAt: now,
-        ...(modelProviderRegressionFixture
+        ...(defaultPlusDormantWorkspacesFixture
           ? {
               recentProjects: [legacyDefaultProjectPath, ...passiveWorkspacePaths],
               lastWorkspaceSession: [legacyDefaultProjectPath, ...passiveWorkspacePaths].map(
@@ -3468,6 +3942,11 @@ function seedE2EStartupState(specs: string[] = []) {
               zcodeInteractionBehavior: "guide",
             }
           : {}),
+        // 「子智能体总在后台运行」产品缺省开启。既有用例的回放按旧形态录制（Agent 可前台、
+        // tools 段带 run_in_background），这里统一关闭；开启形态由专门用例保留产品缺省。
+        ...(workerSpecsContain(specs, AGENT_ALWAYS_BACKGROUND_SPEC)
+          ? {}
+          : { agentAlwaysBackgroundEnabled: false }),
         providerFamilyConnectionSelections: shouldUseBigmodelAuth
           ? { bigmodel: { kind: "individual-coding-plan" } }
           : {},
@@ -3524,10 +4003,17 @@ function seedE2EStartupState(specs: string[] = []) {
     ),
     "utf-8",
   );
+  if (workerSpecsContain(specs, "credential-store-recovery.test.ts")) {
+    // 容器恢复专项只能在隔离 HOME 注入损坏字节，不能复用真实用户凭据。
+    writeFileSync(E2E_APP_CREDENTIALS_FILE, '{"bot:fixture":"synthetic",', "utf8");
+  }
 }
 
 function isOAuthCredentialRecoverySpec(specs: string[] = []) {
-  return workerSpecsContain(specs, OAUTH_CREDENTIAL_RECOVERY_SPEC);
+  return (
+    workerSpecsContain(specs, OAUTH_CREDENTIAL_RECOVERY_SPEC) ||
+    workerSpecsContain(specs, "credential-store-recovery.test.ts")
+  );
 }
 
 function isJwtExpiryReauthenticationSpec(specs: string[] = []) {
@@ -3673,7 +4159,11 @@ function resolvePluginMcpSkillState(
     return envState as Exclude<ReturnType<typeof resolvePluginMcpSkillState>, null>;
   }
   for (const arg of specs) {
-    if (arg.includes("conversation-session-plugin-resident-freeze-cold-resume.test.ts")) {
+    // 实时 skill 目录用例与 WPL-008 同一前置：插件已安装，用户与工作区配置都启用。
+    if (
+      arg.includes("conversation-session-plugin-resident-freeze-cold-resume.test.ts") ||
+      arg.includes("conversation-session-plugin-skill-live-catalog.test.ts")
+    ) {
       return "workspace-freeze";
     }
     const match = arg.match(PLUGIN_MCP_SKILL_SPEC_PATTERN);
@@ -3731,7 +4221,17 @@ function seedE2EPluginMcpSkillState(specs: string[] = []) {
   writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8");
 }
 
-function seedE2EWorkspacePluginState(specs: string[] = []) {
+// Provider Registry 不再写 CLI config；插件夹具必须显式创建自己的配置，不能依赖模型初始化副作用。
+async function readOptionalE2ECliConfig(path: string): Promise<Record<string, unknown>> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+async function seedE2EWorkspacePluginState(specs: string[] = []) {
   const state = resolvePluginMcpSkillState(specs);
   if (!state?.startsWith("workspace-")) return;
 
@@ -3740,8 +4240,8 @@ function seedE2EWorkspacePluginState(specs: string[] = []) {
   const workspaceConfigPath = resolve(workspacePath, ".zcode", "config.json");
   const pluginId = "e2e-plugin-mcp-ping@e2e-fixture";
   const pluginRoot = resolve(DESKTOP_DIR, "test/e2e/fixtures/plugin-mcp-skill/e2e-plugin-mcp-ping");
-  mkdirSync(resolve(workspacePath, ".zcode"), { recursive: true });
-  const userConfig = JSON.parse(readFileSync(userConfigPath, "utf-8")) as Record<string, unknown>;
+  await mkdir(resolve(workspacePath, ".zcode"), { recursive: true });
+  const userConfig = await readOptionalE2ECliConfig(userConfigPath);
   const userPlugins = (userConfig.plugins as Record<string, unknown> | undefined) ?? {};
   const userEnabledPlugins =
     (userPlugins.enabledPlugins as Record<string, boolean> | undefined) ?? {};
@@ -3755,7 +4255,8 @@ function seedE2EWorkspacePluginState(specs: string[] = []) {
   userPlugins.enabledPlugins = userEnabledPlugins;
   userPlugins.options = userOptions;
   userConfig.plugins = userPlugins;
-  writeFileSync(userConfigPath, JSON.stringify(userConfig, null, 2), "utf-8");
+  await mkdir(E2E_CLI_CONFIG_DIR, { recursive: true });
+  await writeFile(userConfigPath, JSON.stringify(userConfig, null, 2), "utf-8");
 
   const workspaceEnabledPlugins =
     state === "workspace-inherited"
@@ -3768,7 +4269,7 @@ function seedE2EWorkspacePluginState(specs: string[] = []) {
             state === "workspace-freeze",
         };
   const workspaceDirs = state === "workspace-root" ? [pluginRoot] : undefined;
-  writeFileSync(
+  await writeFile(
     workspaceConfigPath,
     JSON.stringify(
       {
@@ -3790,11 +4291,11 @@ function seedE2EWorkspacePluginState(specs: string[] = []) {
   );
 
   if (state === "workspace-isolation") {
-    mkdirSync(resolve(E2E_HOME_DIR, "WorkspaceB"), { recursive: true });
+    await mkdir(resolve(E2E_HOME_DIR, "WorkspaceB"), { recursive: true });
   }
 }
 
-function seedE2EBuiltinWorkspacePluginDisable(specs: string[] = []) {
+async function seedE2EBuiltinWorkspacePluginDisable(specs: string[] = []) {
   if (
     !specs.some((spec) =>
       spec.includes("conversation-session-plugin-builtin-workspace-disable.test.ts"),
@@ -3806,10 +4307,7 @@ function seedE2EBuiltinWorkspacePluginDisable(specs: string[] = []) {
   const pluginId = "skill-creator@zcode-plugins-official";
   const workspaceA = resolve(E2E_HOME_DIR, "ZCodeProject");
   const workspaceB = resolve(E2E_HOME_DIR, "WorkspaceB");
-  const userConfig = JSON.parse(readFileSync(E2E_CLI_CONFIG_FILE, "utf-8")) as Record<
-    string,
-    unknown
-  >;
+  const userConfig = await readOptionalE2ECliConfig(E2E_CLI_CONFIG_FILE);
   const userPlugins = (userConfig.plugins as Record<string, unknown> | undefined) ?? {};
   const enabledPlugins = (userPlugins.enabledPlugins as Record<string, boolean> | undefined) ?? {};
   const options =
@@ -3819,11 +4317,12 @@ function seedE2EBuiltinWorkspacePluginDisable(specs: string[] = []) {
   userPlugins.enabledPlugins = enabledPlugins;
   userPlugins.options = options;
   userConfig.plugins = userPlugins;
-  writeFileSync(E2E_CLI_CONFIG_FILE, `${JSON.stringify(userConfig, null, 2)}\n`, "utf-8");
+  await mkdir(E2E_CLI_CONFIG_DIR, { recursive: true });
+  await writeFile(E2E_CLI_CONFIG_FILE, `${JSON.stringify(userConfig, null, 2)}\n`, "utf-8");
 
-  mkdirSync(resolve(workspaceA, ".zcode"), { recursive: true });
-  mkdirSync(workspaceB, { recursive: true });
-  writeFileSync(
+  await mkdir(resolve(workspaceA, ".zcode"), { recursive: true });
+  await mkdir(workspaceB, { recursive: true });
+  await writeFile(
     resolve(workspaceA, ".zcode", "config.json"),
     `${JSON.stringify(
       {
@@ -3840,8 +4339,8 @@ function seedE2EBuiltinWorkspacePluginDisable(specs: string[] = []) {
   );
 
   const pluginDataDir = resolve(E2E_CLI_CONFIG_DIR, "plugins", "data", pluginId);
-  mkdirSync(pluginDataDir, { recursive: true });
-  writeFileSync(
+  await mkdir(pluginDataDir, { recursive: true });
+  await writeFile(
     resolve(pluginDataDir, "state.json"),
     `${JSON.stringify({ marker: "preserve-user-data" }, null, 2)}\n`,
     "utf-8",
@@ -3949,7 +4448,8 @@ async function seedModelOutputTokenProviders(specs: string[] = []) {
   }
   const appProviders = providerSeeds.map(
     (provider): PersonalProviderConfigSeed => ({
-      apiFormat: "openai-chat-completions",
+      // OTC11 明确验证两种协议；不能把 Responses seed 再覆盖成 Chat Completions。
+      apiFormat: provider.apiFormat ?? "openai-chat-completions",
       apiKey,
       baseURL: upstreamE2EBaseUrl,
       enabled: true,
@@ -4012,8 +4512,19 @@ function isSettingsSubagentCreateEditPersistenceSpec(specs: string[] = []) {
   return specs.some((spec) => spec.includes(SETTINGS_SUBAGENT_CREATE_EDIT_PERSISTENCE_SPEC));
 }
 
+/** 只认 Subagent 专项：它的内置模型覆盖和 profile 也跟着这个判定初始化。 */
 function isSubagentRuntimeCatalogReasoningSpec(specs: string[] = []) {
   return specs.some((spec) => spec.includes(SUBAGENT_RUNTIME_CATALOG_REASONING_SPEC));
+}
+
+/** 需要四档目录模型的全部 spec。SCT09 与 PLM-EXT-H10L 只复用模型目录，不带 Subagent 的其余夹具。 */
+function isReasoningLevelCatalogSpec(specs: string[] = []) {
+  return (
+    isSubagentRuntimeCatalogReasoningSpec(specs) ||
+    // 所选档位要写进请求参数，通用夹具的 high/max 加空 Map 无法区分“点名 low”和“取最高档”。
+    specs.some((spec) => spec.includes(APP_CONTROL_CREATE_SESSION_REASONING_LEVEL_SPEC)) ||
+    specs.some((spec) => spec.includes(PLUGIN_EXTENSION_SESSIONS_REASONING_LEVEL_SPEC))
+  );
 }
 
 function isOffPeakSubagentModelInheritanceSpec(specs: string[] = []) {
@@ -4030,6 +4541,47 @@ function isModelProviderPlanSurfaceSpec(specs: string[] = []) {
 
 function isToolErrorSurfaceSpec(specs: string[] = []) {
   return specs.some((spec) => spec.includes(TOOL_ERROR_SURFACE_SPEC));
+}
+
+const BUILT_IN_SUBAGENT_DEFAULTS_REVISION_SPEC =
+  "settings-subagent-built-in-defaults-revision.test.ts";
+
+/**
+ * 模拟升级前的老用户存储：带内置覆盖和插件覆盖，但没有 builtInModelDefaultsRevision。
+ * 启动时的存储迁移应清空内置覆盖并写入标记（SE-REV）。文件已存在时不重写，避免 reloadSession 覆盖迁移结果。
+ */
+function seedE2EBuiltInSubagentDefaultsRevision(specs: string[] = []) {
+  if (!specs.some((spec) => spec.includes(BUILT_IN_SUBAGENT_DEFAULTS_REVISION_SPEC))) return;
+  if (existsSync(E2E_AGENTS_STATE_FILE)) return;
+  mkdirSync(E2E_APP_CONFIG_DIR, { recursive: true });
+  writeFileSync(
+    E2E_AGENTS_STATE_FILE,
+    JSON.stringify(
+      {
+        builtInModelSelectionOverrides: {
+          Explore: {
+            providerId: E2E_PROVIDER_ALTERNATE_PROVIDER_ID,
+            modelId: E2E_PROVIDER_SECONDARY_MODEL,
+          },
+          "general-purpose": {
+            providerId: e2eProviderPreset.providerId,
+            modelId: e2eProviderPreset.model,
+            options: { reasoningLevel: "high" },
+          },
+        },
+        pluginAgentModelSelectionOverrides: {
+          "plugin:e2e-defaults-revision@e2e-fixture:reviewer": {
+            providerId: E2E_PROVIDER_ALTERNATE_PROVIDER_ID,
+            modelId: E2E_PROVIDER_SECONDARY_MODEL,
+          },
+        },
+        disabledAgentIds: ["user:user:e2e-defaults-revision"],
+      },
+      null,
+      2,
+    ),
+    "utf-8",
+  );
 }
 
 function seedE2EBuiltInSubagentModelOverrides(specs: string[] = []) {
@@ -4072,6 +4624,8 @@ function seedE2EBuiltInSubagentModelOverrides(specs: string[] = []) {
     E2E_AGENTS_STATE_FILE,
     JSON.stringify(
       {
+        // 带修订标记，否则存储迁移会把种下的内置覆盖当作旧默认下的覆盖清空。
+        builtInModelDefaultsRevision: 1,
         builtInModelSelectionOverrides: {
           Explore: {
             ...overrideSelection,
@@ -4094,8 +4648,15 @@ function seedE2EBuiltInSubagentModelOverrides(specs: string[] = []) {
 }
 
 function seedE2ESubagentProfiles(specs: string[] = []) {
-  if (specs.some((spec) => spec.includes("conversation-session-subagent-cross-host.test.ts"))) {
-    // 内置文档插件已拆分并固定模型；覆盖/清除覆盖场景使用自己的继承模型 fixture。
+  if (
+    specs.some((spec) =>
+      /(?:conversation-session-subagent-cross-host|settings-subagent-create-edit-persistence|plugin-subagent-override-cold)\.test\.ts$/.test(
+        spec,
+      ),
+    )
+  ) {
+    // 内置文档插件已不再提供子代理（visual-judge 已移除）；插件 subagent 覆盖/清除覆盖场景
+    // 统一使用自己的继承模型 fixture 插件。
     const pluginDir = resolve(E2E_STORAGE_ROOT, "cli/plugins");
     mkdirSync(pluginDir, { recursive: true });
     writeFileSync(
@@ -4169,6 +4730,7 @@ You are the E2E Claude catalog reviewer. Reply only with the requested marker.
 name: ${SUBAGENT_PROVIDER_REGISTRY_AGENT_NAME}
 description: E2E subagent bound to an alternate provider for cold-start registry sync reproduction.
 model: custom:${E2E_PROVIDER_ALTERNATE_PROVIDER_ID}:${E2E_PROVIDER_SECONDARY_MODEL}
+thoughtLevel: high
 tools: Read
 maxTurns: 1
 ---
@@ -4298,26 +4860,26 @@ async function seedUpstreamE2EModelConfig(specs: string[] = []) {
   // 修复原因：固定 e2e 默认回放真实采集 fixture，capture 模式才访问线上
   // 上游；baseURL 必须在每个 session 重置前跟随当前 HTTP 模式写入配置。
   const anthropicBaseURL = buildUpstreamE2EAnthropicBaseUrl();
-  const modelSwitchToolEditForkSpec = specs.some((spec) =>
-    spec.includes("conversation-session-model-switch-tool-edit-fork.test.ts"),
-  );
   const modelProviderListFilteringSpec = specs.some((spec) =>
     spec.includes("conversation-session-model-provider-list-filtering.test.ts"),
   );
-  const forkMergedAssistantSpec = specs.some((spec) =>
-    spec.includes("conversation-session-fork-merged-assistant.test.ts"),
-  );
-  const bashReadStateSpec = specs.some((spec) =>
-    spec.includes("conversation-session-bash-read-state.test.ts"),
-  );
-  const runningGuideSteerSpec = specs.some((spec) =>
-    spec.includes("conversation-session-running-guide-steer.test.ts"),
-  );
-  const subagentProviderRegistryColdStartSpec = isSubagentProviderRegistryColdStartSpec(specs);
   const builtInSubagentModelOverridesSpec = isBuiltInSubagentModelSelectionOverridesSpec(specs);
   const settingsSubagentCreateEditPersistenceSpec =
     isSettingsSubagentCreateEditPersistenceSpec(specs);
   const exposeSubagentReasoningMetadata =
+    // 模型配置隔离和 Edit/Fork 继承直接检查请求参数；空映射会吞掉所选档位。
+    specs.some((spec) =>
+      /conversation-session-(model-config|model-switch-tool-edit-fork|model-switch-compact|model-switch-auto-compact|goal-session-model|new-session-inherits-model|draft-model-switch-first-send|model-provider-session-isolation|upstream-workspace-smoke|model-switch-edit-fork|model-switch-queue|same-model-provider-identity)\.test\.ts$/.test(
+        spec,
+      ),
+    ) ||
+    // SHR 回归检查 child 的真实 wire 参数；仅给菜单 high/max 而把 map 设为 {}
+    // 会把所选档位从请求中删掉，导致配置更新用例在第一轮就误报参数丢失。
+    specs.some((spec) =>
+      /conversation-session-subagent-(runtime-refresh|catalog-refresh|profile-fields|context-boundaries|multi-workspace|cross-host)\.test\.ts$/.test(
+        spec,
+      ),
+    ) ||
     // 思考隔离专项需要核对真实 wire；空 Map 会让参数缺席，无法验证 session 隔离。
     specs.some((spec) =>
       /conversation-session-(thought-level-session-isolation|readstate-model-isolation|v4-goal)\.test\.ts$/.test(
@@ -4328,123 +4890,19 @@ async function seedUpstreamE2EModelConfig(specs: string[] = []) {
     settingsSubagentCreateEditPersistenceSpec ||
     specs.some((spec) => spec.includes("plugin-subagent-override-cold.test.ts")) ||
     isSubagentCodingPlanLoginCatalogStaleSpec(specs);
-  const subagentRuntimeCatalogReasoningSpec = isSubagentRuntimeCatalogReasoningSpec(specs);
-  const offPeakSubagentModelInheritanceSpec = isOffPeakSubagentModelInheritanceSpec(specs);
-  const browserUseIabLifecycleSpec = specs.some(
-    (spec) =>
-      spec.includes("conversation-session-browser-use-iab-full-chain.test.ts") ||
-      spec.includes("conversation-session-browser-zoom-coordinates.test.ts") ||
-      spec.includes("conversation-session-browser-use-iab-multitab-lifecycle.test.ts") ||
-      spec.includes("conversation-session-node-repl-stateless-browser-multisession.test.ts") ||
-      spec.includes("conversation-session-browser-use-subagent-boundary.test.ts"),
-  );
-  const toolCallGroupingSpec = specs.some(
-    (spec) =>
-      spec.includes("conversation-session-tool-stage-grouping-live-transition.test.ts") ||
-      spec.includes("conversation-session-terminal-expanded-details-and-status.test.ts") ||
-      spec.includes("conversation-session-changes-group-responsive-file-summary.test.ts") ||
-      spec.includes("conversation-session-tool-group-reasoning-visibility-boundary.test.ts") ||
-      spec.includes("conversation-session-tool-groups-history-restore.test.ts") ||
-      // CUA response 分组必须连续观察多个 tool response 与非 CUA 关闭边界；
-      // manual-review 的 240/80 小窗口会在边界前自动 compact，改写目标事件序列。
-      spec.includes("conversation-session-cua-response-grouping.test.ts"),
-  );
-  const autoCompactSpec = specs.some(
-    (spec) =>
-      spec.includes("conversation-session-compact-auto.test.ts") ||
-      spec.includes("conversation-session-compact-auto-actions.test.ts") ||
-      // 转正后 spec 不再命中 manual-review 通配；MR-GOAL-09/17 仍依赖
-      // 240/80 小窗口验证 queued goal 前置 auto compact，必须显式保留原环境合同。
-      spec.includes("conversation-session-goal-run-cases.test.ts") ||
-      spec.includes("conversation-session-model-switch-auto-compact.test.ts") ||
-      // Bugfix: tool/edit/fork 模型继承 spec 不验证 guard；manual-review 的
-      // 240/80 小窗口会让普通 completed 历史也被压缩 guard 合法取消，掩盖继承断言。
-      // E10 merged assistant fork 复现只验证 fork 边界，必须保留默认上下文窗口，
-      // 否则自动压缩会把 fork 历史边界问题和 compact 前置流程混在一起。
-      // Bash read-state 复现只验证 Bash 读状态和 stale hint，不能把
-      // manual-review 的小窗口 compact 插进工具链中间。
-      // P06 必须连续经过 tool-batch 与 text-only 两个 steer drain 边界；240-token
-      // 小窗口会在第三次主请求前插入 auto compact，覆盖掉本 case 要验证的时序。
-      (spec.includes("test/e2e/conversation-session/manual-review/") &&
-        !modelSwitchToolEditForkSpec &&
-        !forkMergedAssistantSpec &&
-        !bashReadStateSpec &&
-        !runningGuideSteerSpec &&
-        // OTC08/OTC09/OTC10 只观察 output-limit Continue 的累计 assistant 投影。manual-review
-        // 默认 240/80 小窗口会在相邻 partial 之间插入 Compact，既污染 UI，也会让
-        // summary 替换原始 marker 后使第三段 fixture 退化到通用 fallback。
-        !spec.includes("conversation-session-output-limit-continue-ui.test.ts") &&
-        !spec.includes("conversation-session-output-limit-continue-markdown-boundaries.test.ts") &&
-        !spec.includes(
-          "conversation-session-output-limit-continue-markdown-content-types.test.ts",
-        ) &&
-        !spec.includes("conversation-session-output-limit-continue-markdown-protocols.test.ts") &&
-        !subagentProviderRegistryColdStartSpec &&
-        // 本 case 连续验证三组 parent/child 请求；极小窗口会在第二组前插入 compact，
-        // 与 model + reasoning effort 的目标语义无关。
-        !builtInSubagentModelOverridesSpec &&
-        !subagentRuntimeCatalogReasoningSpec &&
-        !offPeakSubagentModelInheritanceSpec &&
-        // Z02 要验证 cold follow-up 仍投影原始 tool block；240/80 小窗口会先触发
-        // auto compact 并合法替换历史，导致测试观察到另一条产品路径。
-        !spec.includes("conversation-session-tool-input-validation-provider-content.test.ts") &&
-        // OP-CHAT-02 验证冷恢复旧会话仍有 OffPeakCreate 工具面并走完创建→卡片→编辑；
-        // 240/80 小窗口会在 tool_result 后插入 auto compact，与闲时任务语义无关。
-        !spec.includes("conversation-session-offpeak-create-existing-session.test.ts") &&
-        // I70-I72 直接断言未经 compact 改写的 reasoning 历史投影与 signature retry；
-        // 240-token 小窗口会在第二轮前合法替换历史，污染本 case 的 provider-visible 证据。
-        !spec.includes("conversation-session-anthropic-reasoning-history-replay.test.ts") &&
-        // SSE stall diagnostic 必须保留原始 partial/tool history 来判断恢复锚点；
-        // manual-review 的 240/80 小窗口会插入无关 compact 并改写要采样的请求历史。
-        !spec.includes("conversation-session-sse-stall-diagnostic.test.ts") &&
-        // WPL-008 验证 resident App catalog 冻结及 cold resume 重建；自动 compact 会在
-        // cold follow-up 前改写 resident 历史，把与 Plugin 生命周期无关的状态机混入用例。
-        !spec.includes("conversation-session-plugin-resident-freeze-cold-resume.test.ts") &&
-        // TGE01-TGE05 验证连续工具阶段、运行态 summary 与冷恢复；240/80 小窗口会在
-        // 第二个工具后插入 auto compact，提前改写本组 case 要观察的原始工具序列。
-        !toolCallGroupingSpec &&
-        // 修复原因：Browser lifecycle case 要分别验证跨 turn tab 状态和显式图/轮尾图持久化；
-        // manual-review 的极小自动 compact 会改写这两类历史，和目标断言语义互斥。
-        // Browser compact 连续性应由独立 case 覆盖，不能混入 lifecycle 回归。
-        !browserUseIabLifecycleSpec &&
-        // BG41 只验证父 launch turn idle 后的 model-only 文件 Diff。manual-review
-        // 默认 240-token 窗口会在 Read/Edit 之间插入 compact，并清空 read guard，
-        // 把本 case 剪枝掉的 compact 语义错误混入缺陷回归。
-        !spec.includes("conversation-session-background-file-diff.test.ts") &&
-        // HK16 竞速回归只验证「确认窗打开期间用户批准先到者胜」；240/80 小窗口
-        // 若在 tool_use 与 tool_result 之间插入无 fixture 的 compact 请求，其挂起
-        // 表象与本 case 要回归的死锁缺陷无法区分，必须保留默认上下文窗口。
-        !spec.includes("conversation-session-permission-hook-race.test.ts") &&
-        // Hook 改写用例需要观察原始 tool_result；240-token 窗口会插入无关自动压缩，
-        // 改写批准到模型收到结果的链路，因此与权限竞速用例一样保留正常窗口。
-        !spec.includes("conversation-session-permission-hook-rewrite.test.ts") &&
-        // Bug 根因：TX 显式叉乘 completed tool 后的 manual compact/fork/goal；
-        // manual-review 默认 240/80 小窗口会在工具结果或 goal continuation 前额外插入
-        // auto compact，把另一条产品路径混进 51 个独立断言并触发无 fixture 重试。
-        !spec.includes("conversation-session-virtual-project-cold-roots.test.ts") &&
-        // 未读矩阵的多轮完成由显式闸门控制；240 token 窗口会混入无关自动压缩。
-        !spec.includes("conversation-session-web-remote-unread.test.ts") &&
-        !spec.includes("conversation-session-tool-cross-product.test.ts") &&
-        // SHR04-SHR08 验收同一父 session 的 append-only 前缀；小窗口 compact 会替换历史。
-        !spec.includes("conversation-session-subagent-catalog-refresh.test.ts") &&
-        // SHR09 只改变 profile 字段；保持历史便于断言旧 part 不变与单段父轨迹。
-        !spec.includes("conversation-session-subagent-profile-fields.test.ts") &&
-        !spec.includes("conversation-session-subagent-context-boundaries.test.ts") &&
-        !spec.includes("conversation-session-subagent-multi-workspace.test.ts") &&
-        !spec.includes("conversation-session-subagent-cross-host.test.ts")),
-  );
-  const modelSwitchAutoCompactSpec = specs.some((spec) =>
-    spec.includes("conversation-session-model-switch-auto-compact.test.ts"),
+  const reasoningLevelCatalogSpec = isReasoningLevelCatalogSpec(specs);
+  // 原因：pending 目录曾统一使用 240/80，导致普通续发插入无关 Compact，
+  // 并在转正移动文件后改变测试语义。只有显式自动压缩场景使用小窗口。
+  const autoCompactSpec = specs.some((spec) =>
+    /conversation-session-(compact-auto|compact-auto-actions|goal-run-cases|model-switch-auto-compact|subagent-runtime-refresh)\.test\.ts$/.test(
+      spec,
+    ),
   );
   const contextWindow = upstreamE2EContextWindowOverride ?? (autoCompactSpec ? 240 : 128000);
   const maxOutputTokens = upstreamE2EMaxOutputTokensOverride ?? (autoCompactSpec ? 80 : undefined);
-  // 修复原因：model switch guard 读取的是 app 侧 provider metadata。
-  // 该 spec 需要稳定触发“目标模型过小”的确认弹窗；真实 agent runtime
-  // 继续使用上面的 240/80，避免为了触发 UI guard 拉长 prompt 影响回放稳定性。
-  const appContextWindow =
-    upstreamE2EContextWindowOverride ?? (modelSwitchAutoCompactSpec ? 1 : contextWindow);
-  const appMaxOutputTokens =
-    upstreamE2EMaxOutputTokensOverride ?? (modelSwitchAutoCompactSpec ? 1 : maxOutputTokens);
+  // 菜单只设置下次发送意图；App 和 Agent 使用相同窗口，不再伪造 1 token 触发旧 guard。
+  const appContextWindow = contextWindow;
+  const appMaxOutputTokens = maxOutputTokens;
   mkdirSync(E2E_APP_CONFIG_DIR, { recursive: true });
   // 工具栏用例实际选择 high/max；只声明 disabled 会在进入交互断言前失败。
   const composerToolbarSpec = specs.some((spec) =>
@@ -4484,7 +4942,7 @@ async function seedUpstreamE2EModelConfig(specs: string[] = []) {
       : {}),
     ...(appMaxOutputTokens !== undefined ? { maxOutputTokens: appMaxOutputTokens } : {}),
     reasoningLevel: reasoning(),
-    ...(visibility ? { visibility } : {}),
+    ...(visibility ? { enabled: visibility !== "hidden" } : {}),
   });
   const provider = (params: {
     apiKey?: string;
@@ -4522,7 +4980,7 @@ async function seedUpstreamE2EModelConfig(specs: string[] = []) {
           }),
         ]
       : []),
-    ...(subagentRuntimeCatalogReasoningSpec
+    ...(reasoningLevelCatalogSpec
       ? [
           provider({
             id: SUBAGENT_RUNTIME_CATALOG_PROVIDER_ID,
@@ -4598,6 +5056,221 @@ function buildUpstreamE2EAnthropicBaseUrl() {
   return baseURL.endsWith("/anthropic") ? baseURL : `${baseURL}/anthropic`;
 }
 
+// launcher 和 worker 共用同一份文件预算规则，避免 glob 与显式文件走出两套上限。
+function resolveMochaTimeout(specs: string[]): number {
+  const pluginNoGitGitHubArchiveE2E = specs.some((spec) =>
+    spec.includes(PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC),
+  );
+  const workspacePluginRemoteExplicitSyncE2E = specs.some((spec) =>
+    spec.includes("conversation-session-plugin-remote-explicit-sync-workspace.test.ts"),
+  );
+  return (
+    Math.max(
+      requestSecuritySpecTimeout(specs, 120000),
+      ...[
+        {
+          // 独立 SSH 用例要等真实首装；WDIO 外层不能先于用例声明的预算截断。
+          matched: specs.some((spec) => spec.endsWith("settings-ui-polish-ssh.test.ts")),
+          ms: 10 * 60_000,
+        },
+        {
+          // 此用例包含真实 SSH 首装、目录复用、设置定位、16 张截图和原目录重连；
+          // 探测校验与残留 daemon 恢复同样经过真实首装和故障恢复，不能在状态断言前被截断。
+          // Mocha 外层须与用例的 15 分钟预算一致，不能在首装解压时被默认 120 秒截断。
+          // 五工具真实资源候选同样包含串行解压及文档处理；首轮已在 LO 解压时被外层截断。
+          // 其余预装候选也在用例内声明了 3～15 分钟预算，但用例内 this.timeout 无法改变外层计时，
+          // 原先只放行 real-loopback，其他候选实际仍按 120 秒截断。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("conversation-session-remote-sidebar-menus.test.ts") ||
+              spec.endsWith("conversation-session-ssh-probe-validation.test.ts") ||
+              spec.endsWith("conversation-session-remote-restart-stale-daemon-ssh.test.ts") ||
+              spec.endsWith("conversation-session-web-remote-project-directory.test.ts") ||
+              spec.endsWith("conversation-session-web-remote-unread.test.ts") ||
+              spec.endsWith("conversation-session-web-remote-unread-ssh.test.ts") ||
+              spec.endsWith("conversation-session-r3-ui-pairwise.test.ts") ||
+              spec.endsWith("conversation-session-remote-accessibility.test.ts") ||
+              spec.endsWith("conversation-session-project-settings-return.test.ts") ||
+              spec.endsWith("conversation-session-remote-settings-safeguards.test.ts") ||
+              spec.endsWith(
+                "conversation-session-remote-workspace-folder-unresponsive-ssh.test.ts",
+              ) ||
+              spec.endsWith("conversation-session-ssh-unsupported-target-errors.test.ts") ||
+              // Bug 原因：拆出的 openssh spec 未登记，单文件运行时外层退回 120 秒，
+              // before 的浏览器准备和两个真实 SSH 场景都可能被截断。与用例内 15 分钟预算一致。
+              spec.endsWith("conversation-session-ssh-unsupported-target-errors-openssh.test.ts") ||
+              spec.endsWith("conversation-session-remote-shared-root-peer-host-ssh.test.ts") ||
+              spec.endsWith("conversation-session-remote-server-root-replaced-ssh.test.ts") ||
+              spec.endsWith("conversation-session-web-remote-terminal.test.ts") ||
+              spec.endsWith("conversation-session-web-remote-terminal-ssh.test.ts") ||
+              spec.endsWith(
+                "conversation-session-rpn-18-concurrent-remote-task-navigation.test.ts",
+              ) ||
+              // 草稿模型迁移与 Built-in 刷新节奏都要等服务端下发的 60 秒间隔到期，前者还含多次重启。
+              spec.endsWith("conversation-session-draft-model-migration.test.ts") ||
+              spec.endsWith("provider-builtin-refresh-cadence.test.ts") ||
+              /conversation-session-preinstalled-tools-[a-z-]+\.test\.ts$/.test(spec),
+          ),
+          ms: 15 * 60_000,
+        },
+        {
+          // 此回归故意阻塞文件系统线程并等待多次目录期限；须保留原 25 分钟总预算，
+          // 各目录操作自身的失败期限不变，不能在进入恢复断言前被通用 120 秒截断。
+          // real-loopback 在 Windows 上 Defender 逐个扫描解包文件，用例实测 14 分 11 秒，
+          // 15 分钟余量不足 1 分钟；单独放宽到 25 分钟，与用例内预算一致。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith(
+                "conversation-session-remote-workspace-folder-thread-exhaustion-ssh.test.ts",
+              ) ||
+              spec.endsWith("conversation-session-preinstalled-tools-real-loopback.test.ts") ||
+              // Bug 原因：转正后的远程用例由 runner 去掉 manual-review 等待预算，外层退回 120 秒，
+              // 真实 SSH 首装加连接就会用完，RPR-01 在 Composer 断言前被截断。与用例内 25 分钟一致。
+              spec.endsWith("conversation-session-remote-composer-plan-reselect.test.ts") ||
+              spec.endsWith(
+                "conversation-session-remote-composer-plan-switch-wait-provisioning.test.ts",
+              ),
+          ),
+          ms: 25 * 60_000,
+        },
+        {
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-preinstalled-tools-builtin-cdn.test.ts"),
+          ),
+          ms: 60 * 60_000,
+        },
+        {
+          // 用例不稳定原因：RDUX15 串行走 SSH、Docker 四个入口的后台连接，用例内声明 20 分钟预算，
+          // 但 this.timeout 无法覆盖外层，负载高时在 Docker 段被 120 秒截断（Error: Timeout）。
+          // 远端草稿串行覆盖首装、桌面/手机恢复及本地首发，同样声明 20 分钟预算。
+          // 安装环境专项也沿用原定 20 分钟，包含真实首装和受限目标检查。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("conversation-session-background-connection.test.ts") ||
+              spec.endsWith("conversation-session-remote-draft-prewarm.test.ts") ||
+              spec.endsWith("conversation-session-r3-install-environment.test.ts") ||
+              spec.endsWith("conversation-session-project-device-visibility-ssh.test.ts"),
+          ),
+          ms: 20 * 60_000,
+        },
+        {
+          // 走查用例串行完成真实首装、失败/取消/后台、设置页与停容器掉线恢复，并全程录屏；
+          // 与用例内 30 分钟预算一致。
+          // OS 服务回退与真实双版本升级同样保留各自原定的 30 分钟预算。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("conversation-session-remote-ui-walkthrough.test.ts") ||
+              spec.endsWith("conversation-session-r3-daemon-service-fallback.test.ts") ||
+              spec.endsWith("conversation-session-release-3163-upgrade.test.ts"),
+          ),
+          ms: 30 * 60_000,
+        },
+        {
+          // Bug 原因：完整数据同步演示按章节录制并验证六类配置，原有 90 分钟预算只写在
+          // test body；WDIO 外层仍在 120 秒截断，导致正常章节尚未完成便退出且没有最终事实。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-remote-data-sync-demo-walkthrough.test.ts"),
+          ),
+          ms: 90 * 60_000,
+        },
+        {
+          // 同版本异 SHA 更新要先触发 running-task guard，再取消/确认和重连；
+          // 外层 120 秒曾在 guard 等待期间截断，须沿用用例原有 35 分钟预算。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-r3-server-update.test.ts"),
+          ),
+          ms: 35 * 60_000,
+        },
+        {
+          // 手机用例串行完成真实 SSH 安装、relay 配对和断网恢复；同步其原定预算，
+          // 避免 WDIO 在手机离线期间按默认 120 秒截断，this.timeout 无法覆盖外层。
+          // DSYNC-18 的本机六类配置验证同样声明 40 分钟；外层提前截断后异步步骤
+          // 仍会继续执行，并与下一条 case 争抢输入框，须在进入 test body 前应用预算。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("conversation-session-r3-mobile.test.ts") ||
+              spec.endsWith("conversation-session-r3-mobile-permission.test.ts") ||
+              spec.endsWith("conversation-session-local-config-runtime-usage.test.ts"),
+          ),
+          ms: 40 * 60_000,
+        },
+        {
+          matched:
+            pluginNoGitGitHubArchiveE2E ||
+            workspacePluginRemoteExplicitSyncE2E ||
+            specs.some((spec) => spec.endsWith("conversation-session-subagent-cross-host.test.ts")),
+          ms: 600000,
+        },
+        {
+          // SHR14/SHR17 串行跑两个 workspace、四轮父子请求与设置保存，用例声明
+          // this.timeout(240000)，但外层 Mocha 包裹先按 120 秒截断（Windows 上实测约 130 秒）。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-subagent-multi-workspace.test.ts"),
+          ),
+          ms: 240000,
+        },
+        {
+          // HK20 含建 worktree、两次进设置页与 8 组布局截图，用例声明 180 秒；
+          // 用例内 this.timeout 突破不了外层 120 秒，须在此登记同一预算。
+          // 写字面量：e2eSpecAdmission.test.ts 只提取本函数体求值，模块常量在那里未定义。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-hook-trust-worktree.test.ts"),
+          ),
+          ms: 180000,
+        },
+        {
+          // 修复原因：以下用例内 this.timeout 无法突破外层 120 秒，Windows 上实测都会被截断：
+          // SIP 串行验证多入口推荐并在多宽度、双主题截图（约 10 分钟）；插件市场 17 个评审步骤
+          // 全程录屏（约 5 分钟）；Highspeed 抽卡含两次重启（约 5 分钟）；VP13 串行完成桌面项目
+          // 操作、手机配对与草稿恢复。预算与用例内声明一致。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-start-plan-independent.test.ts"),
+          ),
+          ms: 900000,
+        },
+        {
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("plugin-management-ui-market.test.ts") ||
+              spec.endsWith("conversation-session-virtual-project-mobile.test.ts"),
+          ),
+          ms: 600000,
+        },
+        {
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-highspeed-card.test.ts"),
+          ),
+          ms: 420000,
+        },
+        {
+          // 后台 Bash 冷恢复回归等待真实 child 结束、120s publisher grace 及 60s 清理节拍。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-background-bash-output.test.ts"),
+          ),
+          ms: 360000,
+        },
+        {
+          // 长稳用例按既有轮数运行；外层不得在第一轮后按普通用例的两分钟预算退出。
+          matched: specs.some((spec) =>
+            spec.endsWith("conversation-session-r3-soak-reconnect.test.ts"),
+          ),
+          ms: 150 * 60_000,
+        },
+        {
+          matched: specs.some((spec) => spec.endsWith("conversation-session-r3-soak-dual.test.ts")),
+          ms: (() => {
+            const minutes = Number(process.env.R3_SOAK2_MINUTES || "25");
+            // 非法值仍由用例自身明确报错；这里只提供与原用例一致的有效预算。
+            return ((Number.isFinite(minutes) && minutes > 0 ? minutes : 25) + 20) * 60_000;
+          })(),
+        },
+      ]
+        .filter((budget) => budget.matched)
+        .map((budget) => budget.ms),
+    ) + manualReviewHoldMs
+  );
+}
+
 export const config: WebdriverIO.Config = {
   runner: "local",
   // 修复原因：waitUntil 的 timeout 无法中断内部已经发出的 WebDriver HTTP 请求；
@@ -4625,16 +5298,11 @@ export const config: WebdriverIO.Config = {
       : {}),
     HOME: E2E_HOME_DIR,
     USERPROFILE: E2E_HOME_DIR,
+    ZCODE_CREDENTIAL_SECRET:
+      resolveE2ECredentialSecret(configuredE2ESpecs, process.env.ZCODE_CREDENTIAL_SECRET) ?? "",
     // PLM-LC-010 使用非 ZCODE_ 前缀验证插件 MCP 的 Claude-compatible env 展开。
     // 值只供 fixture 做 hash 比对，工具结果和截图都不得回显原值。
     E2E_PLUGIN_RUNTIME_SECRET: "e2e-plugin-runtime-secret-fixture-20260718",
-    ...(pluginNoGitGitHubArchiveE2E
-      ? {
-          // 真实公网 smoke 必须证明 Agent 没有偷偷回退开发机 Git；不存在的绝对路径会让
-          // 任意 Git 调用稳定得到 ENOENT，同时不影响 WDIO runner 自身的进程清理命令。
-          ZCODE_GIT_BINARY: resolve(E2E_HOME_DIR, "missing-bin", "git"),
-        }
-      : {}),
     VITE_ZCODE_E2E_STORE_BRIDGE: "1",
     ZCODE_AGENT_SERVER_ARGS_JSON: "",
     ZCODE_AGENT_SERVER_COMMAND: "",
@@ -4666,8 +5334,8 @@ export const config: WebdriverIO.Config = {
   },
   framework: "mocha",
   reporters: ["spec"],
-  maxInstances: Number(process.env.ZCODE_E2E_MAX_INSTANCES ?? "1"),
-  maxInstancesPerCapability: Number(process.env.ZCODE_E2E_MAX_INSTANCES ?? "1"),
+  maxInstances: e2eMaxInstances,
+  maxInstancesPerCapability: e2eMaxInstances,
   ...(containerE2E
     ? {
         autoXvfb: true,
@@ -4697,10 +5365,25 @@ export const config: WebdriverIO.Config = {
         appArgs: [
           ...(E2E_PACKAGED_APP_BINARY_PATH ? [] : [`--app=${E2E_APP_ENTRY_POINT}`]),
           "--no-sandbox",
+          // 语音输入 E2E（docs/chat/composer-voice-input.md）：用 Chromium 假麦克风设备，
+          // 不访问真实设备，也不弹出系统授权；其他用例不调用 getUserMedia，不受影响。
+          "--use-fake-device-for-media-stream",
+          "--use-fake-ui-for-media-stream",
           // 修复原因：环境变量不会出现在进程命令行；同时传 runId 与 HOME identity，
           // 让跨平台清理优先命中当前 run，并为 Windows shard 保留路径级兜底。
           buildE2ERunIdArg(E2E_RUN_ID),
           createWindowsE2EHomeMarkerArg(E2E_HOME_DIR),
+          // 修复原因：Windows CI runner 以 LocalSystem 服务运行在无鼠标设备的 session 0，
+          // Chromium 据此上报 `(hover: none)`；Tailwind v4 的 hover:/group-hover: 变体都包在
+          // `@media (hover:hover)` 内，导致 fork/反馈等悬停操作栏永远不显示（本地用
+          // primaryHoverType=1 可稳定复现“v4 fork 按钮没有出现”）。E2E 模拟的是带鼠标的桌面用户，
+          // 这里显式声明 hover/fine pointer，让各平台 runner 的媒体特性一致。
+          "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+          // 修复原因：Electron 44 在 Linux 上按 XDG_SESSION_TYPE / WAYLAND_DISPLAY 自动选 Wayland。测试池 worker
+          // 继承了桌面会话的这两个变量，xvfb-run 起的 Xvfb 被绕过，窗口开到真实 GNOME 桌面上：开窗即被最大化，
+          // setContentSize 不生效（renderer viewport 固定在工作区大小），多个槽位的窗口还共用同一个键盘焦点。
+          // 有 X display（Xvfb，或桌面上的 Xwayland）时固定走 X11，和 CI 容器里的 --ozone-platform=x11 一致。
+          ...(process.platform === "linux" && process.env.DISPLAY ? ["--ozone-platform=x11"] : []),
         ],
         appBinaryPath: ELECTRON_APP_BINARY_PATH,
       },
@@ -4727,11 +5410,10 @@ export const config: WebdriverIO.Config = {
   // 否则它会和 smoke 共用并重置 .e2e-home，表现为临时测试窗口白屏或一直等不到默认工作区。
   exclude: [
     ...(upstreamProviderSpecRequested ? [] : [UPSTREAM_PROVIDER_SPEC]),
-    ...(turnSteerProbeSpecRequested ? [] : [TURN_STEER_PROBE_SPEC]),
     ...(manualReviewE2E ? [] : [MANUAL_REVIEW_SPEC_GLOB]),
     ...resolveEnvironmentGatedFormalSpecExcludes({
       env: process.env,
-      targeted: requestedE2ESpecs.length > 0,
+      targeted: isExplicitE2ESpecSelection(requestedE2ESpecs),
     }),
     // Bugfix: MR 自动门禁可以临时 quarantine 已知不稳定正式 spec，但本地默认
     // `test:e2e` 不受影响，避免把 flaky case 从开发者回归入口永久隐藏。
@@ -4748,16 +5430,14 @@ export const config: WebdriverIO.Config = {
           { specs: currentE2EWorkerSpecs },
           async () => {
             await runE2ERendererBridgePreflight(currentE2EWorkerSpecs);
+            await bindPrelaunchedElectronSession(browser, prelaunchedElectronOwner);
           },
         );
       },
       () => currentE2EBeforeSessionError,
     ),
     ui: "bdd",
-    // 远程 e2e 队列里有正式 spec 只包含一个远程用例（settings-ui-polish 的
-    // MP-UI-05-remote）：整份跑会把同 spec 的本机用例一起拉进远程结果，失败原因
-    // 与远程无关却计在远程账上（实测 MP-UI-06 拖累 MP-UI-05-remote 的通过结论）。
-    // 未设置时保持全量，不影响本机回归。
+    // 远程队列的无目标任务可定向验证本地对照（如 MP-UI-05）。默认桌面回归不筛选。
     ...(process.env.ZCODE_E2E_MOCHA_GREP?.trim()
       ? { grep: process.env.ZCODE_E2E_MOCHA_GREP.trim() }
       : {}),
@@ -4769,37 +5449,10 @@ export const config: WebdriverIO.Config = {
     // Bug 根因：Mocha adapter 会在进入 test body 前按 config timeout 包裹用例，
     // 因此用例内的 this.timeout 无法为人工保留阶段追加预算。显式 hold 只扩展
     // manual-review 运行，不改变普通 E2E 的 120 秒上限。
-    timeout:
-      (configuredE2ESpecs.some((spec) =>
-        spec.endsWith("conversation-session-remote-sidebar-menus.test.ts"),
-      )
-        ? // 此用例包含真实 SSH 首装、目录复用、设置定位、16 张截图和原目录重连；
-          // Mocha 外层须与用例的 15 分钟预算一致，不能在首装解压时被默认 120 秒截断。
-          15 * 60_000
-        : configuredE2ESpecs.some((spec) =>
-              spec.endsWith("conversation-session-remote-ui-walkthrough.test.ts"),
-            )
-          ? // 走查用例串行完成真实首装、失败/取消/后台、设置页与停容器掉线恢复，并全程录屏；
-            // 与用例内 30 分钟预算一致。
-            30 * 60_000
-          : configuredE2ESpecs.some((spec) =>
-                spec.endsWith("conversation-session-r3-mobile.test.ts"),
-              )
-            ? // 此用例串行完成真实 SSH 安装、两次 relay 配对和断网恢复；同步其原定预算，
-              // 避免 WDIO 在手机离线期间按默认 120 秒截断，this.timeout 无法覆盖外层。
-              40 * 60_000
-            : pluginNoGitGitHubArchiveE2E ||
-                workspacePluginRemoteExplicitSyncE2E ||
-                configuredE2ESpecs.some((spec) =>
-                  spec.endsWith("conversation-session-subagent-cross-host.test.ts"),
-                )
-              ? 600000
-              : // 后台 Bash 冷恢复回归等待真实 child 结束、120s publisher grace 及 60s 清理节拍。
-                configuredE2ESpecs.some((spec) =>
-                    spec.endsWith("conversation-session-background-bash-output.test.ts"),
-                  )
-                ? 360000
-                : requestSecuritySpecTimeout(configuredE2ESpecs, 120000)) + manualReviewHoldMs,
+    // 修复原因：旧写法是嵌套三元，按出现顺序取第一个命中；同一分片同时包含多个长预算 spec 时，
+    // 排在前面的较小预算会截断后面的较长用例（例如 240s 截断 background-bash 的 360s）。
+    // 改为对所有命中的预算取最大值，新增分支与顺序无关。
+    timeout: resolveMochaTimeout(configuredE2ESpecs),
   },
   async onPrepare() {
     try {
@@ -4825,7 +5478,19 @@ export const config: WebdriverIO.Config = {
           }
           Object.assign(config.runnerEnv, {
             [CODING_PLAN_TEAM_MOCK_BASE_URL_ENV]: codingPlanTeamMockBaseUrl,
+            ...(offPeakTeamGateway
+              ? { ZCODE_OFFPEAK_MOCK_PORT: String(offPeakTeamGateway.port) }
+              : {}),
           });
+        }
+        // 加油包入口复用同一个本地业务夹具，避免第二个 mock 覆盖其账号接口。
+        if (
+          configuredE2ESpecs.some((spec) =>
+            spec.includes("coding-plan-entitlement-presentation"),
+          ) &&
+          codingPlanTeamMockBaseUrl
+        ) {
+          process.env.VITE_CODING_PLAN_WEBVIEW_ORIGIN = codingPlanTeamMockBaseUrl;
         }
         // Bugfix: Coding Plan webview origin 是 Vite 编译期常量；mock 必须先于
         // build 启动并注入 env，否则 renderer 会 baked 线上官网 origin。
@@ -4853,17 +5518,58 @@ export const config: WebdriverIO.Config = {
             prepareDesktopAppBuild();
             if (!E2E_PACKAGED_APP_BINARY_PATH) await stageDesktopE2EAppOutput();
           });
-        // 旧覆盖报告只有路径，不能证明源码版本；复用构建不得追认当前工作树。
-        if (process.env.ZCODE_E2E_SOURCE_EVIDENCE === "1") {
-          await withE2ESourceEvidence({
-            freshBuild: !E2E_PACKAGED_APP_BINARY_PATH && !shouldReuseDesktopE2EBuild(process.env),
-            captureSources: () => captureWorkspaceSources(REPO_ROOT),
-            build: buildAndStage,
-            appOutputDir: E2E_APP_OUTPUT_DIR,
-            artifactDir: e2eReporter.artifactDir,
-          });
-        } else await buildAndStage();
-        prepareZCodeAgentServer();
+        // 子步骤计时写入 lifecycle-events.ndjson 与 summary.md，用来定位准备阶段的耗时来源。
+        await measureE2ELifecyclePhase(
+          "prepare:desktop-build",
+          { specs: configuredE2ESpecs },
+          async () => {
+            // 旧覆盖报告只有路径，不能证明源码版本；复用构建不得追认当前工作树。
+            if (process.env.ZCODE_E2E_SOURCE_EVIDENCE === "1") {
+              await withE2ESourceEvidence({
+                freshBuild:
+                  !E2E_PACKAGED_APP_BINARY_PATH && !shouldReuseDesktopE2EBuild(process.env),
+                captureSources: () => captureWorkspaceSources(REPO_ROOT),
+                build: buildAndStage,
+                appOutputDir: E2E_APP_OUTPUT_DIR,
+                artifactDir: e2eReporter.artifactDir,
+              });
+            } else await buildAndStage();
+          },
+        );
+        // agent 必须先于 remote release 构建：remote release 的各 target 复用本轮这一个 bundle。
+        const agentBundleBuiltThisRun = await measureE2ELifecyclePhase(
+          "prepare:agent-build",
+          { specs: configuredE2ESpecs },
+          () => prepareZCodeAgentServer(),
+        );
+        if (!E2E_PACKAGED_APP_BINARY_PATH)
+          await prepareSshRemoteReleaseForRun(configuredE2ESpecs, agentBundleBuiltThisRun);
+        // 正式包使用随包 CLI，模板 seed 源不同，不预热；缺模板时各 HOME 照常冷 seed。
+        if (!E2E_PACKAGED_APP_BINARY_PATH) {
+          await measureE2ELifecyclePhase(
+            "prepare:plugin-cache",
+            { specs: configuredE2ESpecs },
+            async () => {
+              if (E2E_SHARED_PLUGIN_CACHE_KEY) {
+                // 同一个 CLI 只 seed 一次；模板建好后只读，各 HOME 照旧从模板拷入
+                await ensureSharedSnapshot({
+                  cacheRoot: resolve(E2E_SHARED_STAGE_DIR, "official-plugin-cache"),
+                  key: E2E_SHARED_PLUGIN_CACHE_KEY,
+                  build: (templateHome) =>
+                    prepareOfficialPluginCacheTemplate({
+                      cliEntryPoint: ZCODE_CLI_ENTRYPOINT,
+                      templateHome,
+                    }),
+                });
+                return;
+              }
+              await prepareOfficialPluginCacheTemplate({
+                cliEntryPoint: ZCODE_CLI_ENTRYPOINT,
+                templateHome: E2E_OFFICIAL_PLUGIN_CACHE_TEMPLATE_HOME,
+              });
+            },
+          );
+        }
       });
     } catch (error) {
       // 修复原因：WDIO 会把 onPrepare 异常记录成 hook error 后继续派发 worker，
@@ -4880,6 +5586,21 @@ export const config: WebdriverIO.Config = {
     });
   },
   async beforeSession(_config, capabilities, specs, cid) {
+    // glob 在 launcher 中不能命中文件预算；必须在 Mocha 初始化前按 worker 实际文件补齐。
+    // 保留显式更大或关闭计时器的配置，不能在用例内才修正已经启动的外层计时器。
+    _config.mochaOpts = {
+      ..._config.mochaOpts,
+      timeout:
+        _config.mochaOpts?.timeout === 0
+          ? 0
+          : Math.max(_config.mochaOpts?.timeout ?? 0, resolveMochaTimeout(specs)),
+    };
+    console.log(`[e2e] worker ${cid} Mocha timeout: ${_config.mochaOpts.timeout}ms`);
+    // 同理：公网 Archive case 的 WebDriver HTTP 上限（见 connectionRetryTimeout）按 worker 实际文件放宽，
+    // glob 全量运行时不能对全部 spec 放宽这个硬边界。
+    if (specs.some((spec) => spec.includes(PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC))) {
+      _config.connectionRetryTimeout = Math.max(_config.connectionRetryTimeout ?? 0, 300_000);
+    }
     // Bugfix: 现有 e2e 会读写 ~/.zcode/v2；如果多个 spec 复用真实 HOME，
     // 上一个 spec 的凭据、最近项目和 localStorage 会串到下一个 spec，
     // 既污染开发者本机数据，也让“首次启动”类断言变得随机。
@@ -4908,14 +5629,30 @@ export const config: WebdriverIO.Config = {
       chromeOptions.args ?? [],
       currentE2EChromiumUserDataDir,
     );
+    if (
+      process.platform === "win32" &&
+      specs.some((spec) =>
+        spec.replaceAll("\\", "/").endsWith("/settings/general/settings-ui-polish.test.ts"),
+      )
+    ) {
+      // Windows 服务会话可能没有鼠标；WebDriver 仍能注入鼠标事件，但 CSS 不会启用 hover。
+      // 只给本 spec 的 Electron 声明桌面鼠标能力，保留真实输入与产品样式断言。
+      chromeOptions.args.push(
+        "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
+      );
+    }
     const storageDiagnostics =
       process.env.ZCODE_E2E_STORAGE_WORKER_DIAGNOSTICS === "1" &&
       specs.some((spec) =>
         spec.endsWith("conversation-session-r3-desktop-settings-authority.test.ts"),
       );
+    const credentialOwnerProbe = specs.some((spec) =>
+      /system-credential-owner(?:-mcp)?\.test\.ts$/.test(spec),
+    );
     if (
       !E2E_PACKAGED_APP_BINARY_PATH &&
-      (storageDiagnostics ||
+      (credentialOwnerProbe ||
+        storageDiagnostics ||
         specs.some((spec) =>
           /conversation-session-subagent-(context-boundaries|multi-workspace|cross-host)\.test\.ts/.test(
             spec,
@@ -4927,14 +5664,21 @@ export const config: WebdriverIO.Config = {
       const entry = resolve(E2E_APP_OUTPUT_DIR, "main/subagent-e2e.mjs");
       const proxy = resolve(
         REPO_ROOT,
-        storageDiagnostics
-          ? "packages/desktop/test/e2e/helpers/storage-worker-diagnostics.mjs"
-          : "packages/desktop/test/e2e/helpers/subagent-config-proxy.mjs",
+        credentialOwnerProbe
+          ? "packages/desktop/test/e2e/helpers/credential-owner-probe.mjs"
+          : storageDiagnostics
+            ? "packages/desktop/test/e2e/helpers/storage-worker-diagnostics.mjs"
+            : "packages/desktop/test/e2e/helpers/subagent-config-proxy.mjs",
       );
-      const preload = `--import=${JSON.stringify(proxy)}`;
-      const diagnostics = storageDiagnostics
-        ? `process.env.ZCODE_E2E_STORAGE_WORKER_DIAGNOSTICS_DIR = ${JSON.stringify(resolve(e2eReporter.artifactDir, "storage-workers"))};\n`
-        : "";
+      // Bug 根因：Windows 上 `--import="C:\..."` 会被 ESM loader 当作协议 `c:` 拒绝
+      // （ERR_UNSUPPORTED_ESM_URL_SCHEME）；Host utility process 继承 NODE_OPTIONS 后启动即
+      // exit 1，用例卡在等待工作区。预加载统一传 file:// URL，macOS/Linux 行为不变。
+      const preload = `--import=${JSON.stringify(pathToFileURL(proxy).href)}`;
+      const diagnostics = credentialOwnerProbe
+        ? `process.env.ZCODE_E2E_CREDENTIAL_OWNER_LOG = ${JSON.stringify(resolve(E2E_HOME_DIR, "credential-owner.ndjson"))};\nawait import(${JSON.stringify(pathToFileURL(proxy).href)});\n`
+        : storageDiagnostics
+          ? `process.env.ZCODE_E2E_STORAGE_WORKER_DIAGNOSTICS_DIR = ${JSON.stringify(resolve(e2eReporter.artifactDir, "storage-workers"))};\n`
+          : "";
       await writeFile(
         entry,
         `${diagnostics}process.env.NODE_OPTIONS = ${JSON.stringify(preload)};\nawait import(${JSON.stringify(pathToFileURL(E2E_APP_ENTRY_POINT).href)});\n`,
@@ -4962,6 +5706,19 @@ export const config: WebdriverIO.Config = {
         if (specs.some((spec) => spec.endsWith("conversation-session-r3-subagent.test.ts"))) {
           process.env.ZCODE_DYNAMIC_WORKFLOW_MODE = "alwaysOn";
         }
+        const fixtureCredentialSecret = resolveE2ECredentialSecret(
+          specs,
+          process.env.ZCODE_CREDENTIAL_SECRET,
+        );
+        if (fixtureCredentialSecret) process.env.ZCODE_CREDENTIAL_SECRET = fixtureCredentialSecret;
+        else delete process.env.ZCODE_CREDENTIAL_SECRET;
+        // 真实公网 smoke 必须证明 Agent 没有偷偷回退开发机 Git；不存在的绝对路径会让任意 Git
+        // 调用稳定得到 ENOENT。Bugfix（mac conversation job，2026-11-16）：原先写在 launcher
+        // 计算的 runnerEnv 里，glob 运行时按文件名判断恒为 false；runnerEnv 又对全部 worker
+        // 生效，所以改为只在本 worker 跑这个 spec 时设置（每个 spec 独占一个 worker 进程）。
+        if (specs.some((spec) => spec.includes(PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC))) {
+          process.env.ZCODE_GIT_BINARY = resolve(E2E_HOME_DIR, "missing-bin", "git");
+        }
         await runE2EBeforeSessionSetup({
           cid,
           specs,
@@ -4976,9 +5733,85 @@ export const config: WebdriverIO.Config = {
           startPluginCdnZipFixtureIfNeeded,
           startOffPeakMockIfNeeded: startOffPeakE2EMock,
         });
+        // 内置清单已有真实资源；普通用例显式使用空资源，避免无关测试启动时下载大包。
+        delete process.env.ZCODE_E2E_PREINSTALLED_TOOLS_CATALOG;
+        delete process.env.ZCODE_PREINSTALLED_TOOLS_CDN_BASE_URL;
+        delete process.env.ZCODE_E2E_PREINSTALLED_TOOLS_EXIT_BEFORE_INIT;
+        // PT-30/31：仅该用例让预装进程在初始化前退出，其余用例的进程正常启动。
+        if (specs.some((spec) => spec.endsWith("preinstalled-tools-worker-start-failure.test.ts")))
+          process.env.ZCODE_E2E_PREINSTALLED_TOOLS_EXIT_BEFORE_INIT = "1";
+        if (!specs.some((spec) => spec.endsWith("preinstalled-tools-builtin-cdn.test.ts"))) {
+          process.env.ZCODE_E2E_PREINSTALLED_TOOLS_CATALOG =
+            await writeEmptyPreinstalledToolsCatalog(
+              resolve(e2eReporter.artifactDir, "preinstall-fixture", cid),
+            );
+        }
+        // 根因：预装资源夹具原先在本 try 之外启动；WDIO 会吞掉 beforeSession 的 rejection，
+        // 夹具缺输入或启动失败时用例仍在残缺环境里继续。放进同一失败通道，由 root hook 拦截。
+        if (
+          specs.some((spec) =>
+            /conversation-session-preinstalled-tools-(?:tracer|controls|agent-switch|remote-context|faults|proxy|delete|release-isolation|clear-data|startup|real-loopback|rewrite|upgrade|python-resource)\.test\.ts$/.test(
+              spec,
+            ),
+          )
+        ) {
+          preinstalledToolsFixture = await (
+            specs.some((spec) => spec.endsWith("preinstalled-tools-python-resource.test.ts"))
+              ? (directory: string) => {
+                  const artifact = process.env.ZCODE_E2E_PYTHON_ARTIFACT;
+                  if (!artifact)
+                    throw new Error("ZCODE_E2E_PYTHON_ARTIFACT must name the real Python artifact");
+                  return startPreinstalledToolsRealFixture(directory, artifact);
+                }
+              : specs.some((spec) => spec.endsWith("preinstalled-tools-rewrite.test.ts"))
+                ? startPreinstalledToolsRewriteFixture
+                : specs.some((spec) => spec.endsWith("preinstalled-tools-real-loopback.test.ts"))
+                  ? async (directory: string) => {
+                      const inputs = process.env.ZCODE_E2E_PREINSTALL_ARTIFACTS;
+                      const upgrade = process.env.ZCODE_E2E_PREINSTALL_UPGRADE_ARTIFACT;
+                      if (!inputs || !upgrade)
+                        throw new Error(
+                          "Real loopback requires five artifacts and an upgrade artifact",
+                        );
+                      const paths = JSON.parse(await readFile(inputs, "utf8")) as string[];
+                      return startPreinstalledToolsRealFixture(directory, paths, upgrade);
+                    }
+                  : specs.some((spec) => spec.endsWith("preinstalled-tools-faults.test.ts"))
+                    ? startPreinstalledToolsFaultFixture
+                    : specs.some((spec) => spec.endsWith("preinstalled-tools-proxy.test.ts"))
+                      ? (directory: string) =>
+                          startPreinstalledToolsFaultFixture(directory, { proxy: true })
+                      : (directory: string) =>
+                          startPreinstalledToolsFixture(
+                            directory,
+                            specs.some((spec) =>
+                              /preinstalled-tools-(?:tracer|upgrade|agent-switch)\.test\.ts$/.test(
+                                spec,
+                              ),
+                            )
+                              ? ["qpdf", "libreoffice"]
+                              : ["libreoffice"],
+                          )
+          )(resolve(e2eReporter.artifactDir, "preinstall-fixture"));
+          process.env.ZCODE_E2E_PREINSTALLED_TOOLS_CATALOG = preinstalledToolsFixture.catalogPath;
+          process.env.ZCODE_E2E_PREINSTALL_FIXTURE_URL = preinstalledToolsFixture.url;
+          // 与 catalog 变量同一时机写入；App 启动时读取基址，同一用例内不变。
+          process.env.ZCODE_PREINSTALLED_TOOLS_CDN_BASE_URL = preinstalledToolsFixture.cdnBaseUrl;
+        }
+        if (process.platform === "darwin" && specs.some(isNativeKeychainCredentialSpec)) {
+          // Main 首次访问发生在界面就绪前；原生专项必须先准备隔离 HOME 的系统库入口。
+          await mkdir(resolve(E2E_HOME_DIR, "Library"), { recursive: true });
+          await symlink(
+            resolve(userInfo().homedir, "Library/Keychains"),
+            resolve(E2E_HOME_DIR, "Library/Keychains"),
+            "dir",
+          );
+        }
         // Client Scenes 是布局 case 的远端目录依赖；必须在 resetHome 完成、Electron
         // 启动前覆盖 endpoint，确保 Main → Host 首次 import 时拿到 case-local fixture。
         await startClientScenesE2EMockIfNeeded(specs);
+        await stopTtftOtlpFixture?.();
+        stopTtftOtlpFixture = await prepareTtftOtlpFixture(specs);
         await startRequestSecurityFixture(specs, E2E_HOME_DIR);
         stopOAuthCompletionRaceFixture = await prepareOAuthCompletionRaceFixture(specs);
         stopAccessToken401Fixture = await prepareAccessToken401Fixture({
@@ -4986,7 +5819,21 @@ export const config: WebdriverIO.Config = {
           credentialsFile: E2E_APP_CREDENTIALS_FILE,
           settingsFile: E2E_APP_SETTINGS_FILE,
         });
+        stopVoiceInputFixture = await prepareVoiceInputFixture(specs);
+        stopFeedbackApiFixture = await prepareFeedbackApiFixture(specs);
         stopWebRemoteControlAuthGateFixture = await prepareWebRemoteControlAuthGateFixture({
+          specs,
+          credentialsFile: E2E_APP_CREDENTIALS_FILE,
+          settingsFile: E2E_APP_SETTINGS_FILE,
+          workspacePath: resolve(E2E_HOME_DIR, "ZCodeProject"),
+        });
+        stopOfficialMcpAuthRoutingFixture = await prepareOfficialMcpAuthRoutingFixture({
+          specs,
+          credentialsFile: E2E_APP_CREDENTIALS_FILE,
+          settingsFile: E2E_APP_SETTINGS_FILE,
+          workspacePath: resolve(E2E_HOME_DIR, "ZCodeProject"),
+        });
+        stopMcpFailureGuidanceFixture = await prepareMcpFailureGuidanceFixture({
           specs,
           credentialsFile: E2E_APP_CREDENTIALS_FILE,
           settingsFile: E2E_APP_SETTINGS_FILE,
@@ -4999,10 +5846,60 @@ export const config: WebdriverIO.Config = {
           homeDir: E2E_HOME_DIR,
           specs,
         });
+        // 同一时机、同一继承链：PDF 页数用例的确定性 pdfinfo。
+        await installPdfPageLimitPdfinfoShim({
+          environment: process.env,
+          homeDir: E2E_HOME_DIR,
+          specs,
+        });
+        // 根因：WDIO 先探测再释放端口，随后 ChromeDriver 绑定时曾被占用；驱动自己分配并持有端口。
+        // 每个 worker 独占一份，Electron 冷重启继续连接这份驱动，不增加启动重试。
+        try {
+          e2eChromedriverServer ??= await startE2EChromedriverServer({
+            executablePath: resolveE2EChromedriverExecutable({
+              explicitPath: process.env.CHROMEDRIVER_PATH,
+              electronVersion: ELECTRON_VERSION,
+              cacheDir: containerE2E ? E2E_BROWSER_DRIVER_CACHE_DIR : tmpdir(),
+            }),
+            logPath: resolve(e2eReporter.artifactDir, `chromedriver-${cid}.log`),
+          });
+          Object.assign(_config, {
+            hostname: e2eChromedriverServer.hostname,
+            port: e2eChromedriverServer.port,
+          });
+          if (
+            specs.some((spec) =>
+              /conversation-session-preinstalled-tools-(?:real-loopback|builtin-cdn)\.test\.ts$/.test(
+                spec,
+              ),
+            )
+          ) {
+            // 本机driver启动上下文会改变资源首次加载；独立App先启动，driver只连接。
+            // 不移除安全属性、不预热资源；下载屏障仍由用例在连接后放行。
+            prelaunchedElectronOwner = new PrelaunchedElectronOwner({
+              binary: ELECTRON_APP_BINARY_PATH,
+              args: chromeOptions.args ?? [],
+              cwd: DESKTOP_DIR,
+              environment: process.env,
+              profileDirectory: currentE2EChromiumUserDataDir!,
+              logDirectory: resolve(e2eReporter.artifactDir, "direct-app"),
+            });
+            const app = await prelaunchedElectronOwner.start();
+            Object.assign(chromeOptions, { debuggerAddress: app.debuggerAddress });
+          }
+        } catch (error) {
+          // WDIO 会吞 beforeSession 异常后继续启动；这里直接结束 worker，禁止回退到第二份驱动。
+          console.error("[e2e] ChromeDriver or owned App startup failed", error);
+          await disposeOwnedElectron();
+          await cleanupE2EElectronProcesses("direct-app-startup-failed", { requireExit: true });
+          await e2eChromedriverServer?.stop();
+          process.exit(1);
+        }
       });
     } catch (error) {
       // Bug 根因：WDIO executeHooksWithArgs 会吞掉 beforeSession rejection；保存原始
       // 失败并交给 Mocha root hook 抛出，确保产品 test body 不在残缺环境里继续跑。
+      await disposeOwnedElectron();
       currentE2EBeforeSessionError =
         error ?? new Error("beforeSession setup rejected without an error value");
     }
@@ -5014,6 +5911,7 @@ export const config: WebdriverIO.Config = {
     currentE2EWorkerSpecs = specs;
   },
   async beforeTest(test) {
+    resetDraftRegenerationResend();
     // 修复原因：当前 Electron runner 的 before hook 阶段 `browser.electron`
     // 还没注入；等到 beforeTest 再启动采样，才能持续调用 electron.execute。
     await e2eReporter.startUICoverage(browser);
@@ -5055,11 +5953,18 @@ export const config: WebdriverIO.Config = {
     });
   },
   async afterSession() {
+    await preinstalledToolsFixture?.stop();
+    preinstalledToolsFixture = undefined;
+    delete process.env.ZCODE_E2E_PREINSTALLED_TOOLS_CATALOG;
+    delete process.env.ZCODE_PREINSTALLED_TOOLS_CDN_BASE_URL;
+    delete process.env.ZCODE_E2E_PREINSTALL_FIXTURE_URL;
+    delete process.env.ZCODE_E2E_PREINSTALLED_TOOLS_EXIT_BEFORE_INIT;
     await measureE2ELifecyclePhase(
       "after-session",
       { specs: currentE2EWorkerSessionSpecs },
       async () => {
         try {
+          await disposeOwnedElectron();
           await cleanupE2EElectronProcesses("afterSession", {
             requireExit: true,
             waitForGracefulExit: true,
@@ -5071,16 +5976,28 @@ export const config: WebdriverIO.Config = {
           // 就地归一化，避免全量 manual-review 把重复 source map 累积到磁盘上限。
           e2eReporter.compactNodeCoverage();
         } finally {
+          await e2eChromedriverServer?.stop();
+          e2eChromedriverServer = undefined;
           await stopRequestSecurityFixture();
           await stopModelContextBudgetConfigE2EMock();
           await stopDynamicWorkflowConfigE2EMock();
           currentE2EElectronAppPid = null;
           await stopOAuthCompletionRaceFixture?.();
           stopOAuthCompletionRaceFixture = null;
+          await stopTtftOtlpFixture?.();
+          stopTtftOtlpFixture = null;
           await stopWebRemoteControlAuthGateFixture?.();
           stopWebRemoteControlAuthGateFixture = null;
           await stopAccessToken401Fixture?.();
           stopAccessToken401Fixture = null;
+          await stopVoiceInputFixture?.();
+          stopVoiceInputFixture = null;
+          await stopFeedbackApiFixture?.();
+          stopFeedbackApiFixture = null;
+          await stopOfficialMcpAuthRoutingFixture?.();
+          stopOfficialMcpAuthRoutingFixture = null;
+          await stopMcpFailureGuidanceFixture?.();
+          stopMcpFailureGuidanceFixture = null;
           currentE2EBeforeSessionError = null;
           e2eFailureArtifacts = null;
           currentE2EWorkerSessionSpecs = [];
@@ -5109,6 +6026,7 @@ export const config: WebdriverIO.Config = {
     });
   },
   async afterTest(test, _context, result) {
+    const status = resolveWdioTestStatus(result);
     let failureArtifacts;
     const collectionErrors: string[] = [];
     try {
@@ -5126,11 +6044,15 @@ export const config: WebdriverIO.Config = {
         async () =>
           e2eFailureArtifacts?.complete(test, {
             ...result,
-            errorCategory: result.passed
-              ? undefined
-              : classifyError(
-                  result.error instanceof Error ? result.error.message : String(result.error ?? ""),
-                ),
+            status,
+            errorCategory:
+              result.passed || isSkippedWdioStatus(status)
+                ? undefined
+                : classifyError(
+                    result.error instanceof Error
+                      ? result.error.message
+                      : String(result.error ?? ""),
+                  ),
           }),
         E2E_FAILURE_ARTIFACT_COLLECTION_TIMEOUT_MS,
         "E2E failure artifact collection",
@@ -5163,6 +6085,14 @@ export const config: WebdriverIO.Config = {
           stopWebRemoteControlAuthGateFixture = null;
           await stopAccessToken401Fixture?.();
           stopAccessToken401Fixture = null;
+          await stopVoiceInputFixture?.();
+          stopVoiceInputFixture = null;
+          await stopFeedbackApiFixture?.();
+          stopFeedbackApiFixture = null;
+          await stopOfficialMcpAuthRoutingFixture?.();
+          stopOfficialMcpAuthRoutingFixture = null;
+          await stopMcpFailureGuidanceFixture?.();
+          stopMcpFailureGuidanceFixture = null;
           await stopPluginCdnZipFixture();
         } finally {
           await cleanupE2EElectronProcesses("onComplete");

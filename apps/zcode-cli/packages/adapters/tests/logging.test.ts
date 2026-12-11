@@ -8,6 +8,7 @@ import {
   cleanupLogRetention,
   createNodeLoggerFactory,
   formatLocalLogDate,
+  flushLocalTtftLogs,
 } from "../src/logging/index.js";
 import {
   createStorageFsFaultInjector,
@@ -16,6 +17,26 @@ import {
 } from "../src/storage/fs-fault-injection.js";
 
 describe("Node logging adapter", () => {
+  it("生产等级保留 TTFT，使用异步写入并沿用脱敏", async () => {
+    const logDir = await mkdtemp(join(tmpdir(), "zcode-ttft-"));
+    try {
+      const logger = createNodeLoggerFactory({ logDir, minLevel: LogLevel.Info }).createLogger(
+        "model",
+      );
+      logger.info("model first content", {
+        event: "ttft.model.first_content",
+        requestId: "request",
+        apiKey: "secret",
+      });
+      await flushLocalTtftLogs();
+      const [file] = await readdir(logDir);
+      const content = await readFile(join(logDir, file!), "utf8");
+      expect(content).toContain("ttft.model.first_content");
+      expect(content).not.toContain("secret");
+    } finally {
+      await rm(logDir, { recursive: true, force: true });
+    }
+  });
   afterEach(() => {
     resetStorageFsFaultInjectorForTests();
   });
@@ -61,6 +82,59 @@ describe("Node logging adapter", () => {
       expect(entry.context.apiKey).toBe("[Redacted]");
       expect(entry.context.nested.token).toBe("[Redacted]");
       expect(entry.context.nested.safe).toBe("visible");
+    } finally {
+      await rm(logDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps allowlisted token counts and flags while redacting numeric secrets", async () => {
+    const logDir = await mkdtemp(join(tmpdir(), "zcode-log-usage-"));
+    // 压缩诊断用到的计数键（ZCT-2124401327008817152），白名单与桌面端手动导出、反馈上传共用。
+    const usage = {
+      inputTokens: 812345,
+      cacheReadTokens: 798000,
+      usageInputTokens: 812345,
+      providerBaseTokenCount: 230001,
+      providerCacheReadTokens: 798000,
+      estimatedTokenCount: 24000,
+      inputBudgetTokens: 990000,
+      maxOutputTokens: 32000,
+      cache_read_input_tokens: 798000,
+      inputTokenDetails: { noCacheTokens: 14345, cacheReadTokens: 798000 },
+    };
+    const flags = { hasAccessToken: false, totalTokensReminderEnabled: true, refreshToken: null };
+
+    try {
+      createNodeLoggerFactory({ logDir, minLevel: LogLevel.Debug })
+        .createLogger("test")
+        .info("usage", {
+          usage,
+          ...flags,
+          reasoningTokens: undefined,
+          password: 135792468,
+          token: 246813579,
+          accessToken: 975318642,
+          // 不在白名单里的 *Tokens 仍是敏感键，数字按口令删除。
+          refreshTokens: 123456789012,
+          access_tokens: 864209753,
+        });
+
+      const [file] = await readdir(logDir);
+      const entry = JSON.parse((await readFile(join(logDir, file!), "utf8")).trim()) as {
+        context: Record<string, unknown>;
+      };
+
+      expect(entry.context).toEqual({
+        usage,
+        ...flags,
+        password: "[Redacted]",
+        token: "[Redacted]",
+        accessToken: "[Redacted]",
+        refreshTokens: "[Redacted]",
+        access_tokens: "[Redacted]",
+      });
+      // provider 没上报的计数不写成 [Redacted]，否则看起来像被删掉的值。
+      expect(Object.hasOwn(entry.context, "reasoningTokens")).toBe(false);
     } finally {
       await rm(logDir, { recursive: true, force: true });
     }

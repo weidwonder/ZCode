@@ -36,6 +36,7 @@ export type SeedReplayProviderModel =
     };
 
 export interface PersonalModelConfigSeed {
+  readonly enabled?: boolean;
   readonly reasoningLevel?: NonNullable<
     ConstructorParameters<typeof ModelOptionSpecsConfig>[0]
   >["reasoningLevel"];
@@ -58,6 +59,8 @@ export interface PersonalProviderConfigSeed {
   readonly label: string;
   readonly models: readonly PersonalModelConfigSeed[];
   readonly visibility?: "visible" | "hidden";
+  /** 模拟用户从 Built-in 模板创建的 Provider；模型成员与默认访问方式由模板提供。 */
+  readonly templateId?: string;
 }
 
 /**
@@ -97,6 +100,7 @@ export async function seedPersonalProviderConfig(
       ...current,
       providers: current.providers.setRule({
         providerId: provider.id,
+        ...(provider.templateId ? { templateId: provider.templateId } : {}),
         providerName: provider.label,
         config: providerConfig,
       }),
@@ -124,7 +128,8 @@ function modelConfigFromSeed(
   const maxOutputTokens = model.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   return new ModelConfig({
     // SSH 目标保留自己的 Built-in；通用 fixture 必须自行提供完整执行事实，不能靠本机补全。
-    enabled,
+    // 模型禁用必须写正式 enabled；旧 visibility 字段会被 schema 丢弃，让过滤用例误测可用模型。
+    enabled: enabled && model.enabled !== false,
     properties: new ModelPropertiesConfig({
       requiresMfjsToolSchema: false,
       contextWindow: model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -159,5 +164,9 @@ function maxOutputTokensMap(apiFormat: ProviderApiType): string {
       return '{"max_completion_tokens":maxOutputTokens}';
     case "openai-responses":
       return '{"max_output_tokens":maxOutputTokens}';
+    case "google-interactions":
+      return '{"generation_config":{"max_output_tokens":maxOutputTokens}}';
+    case "google-generative-ai":
+      return '{"generationConfig":{"maxOutputTokens":maxOutputTokens}}';
   }
 }

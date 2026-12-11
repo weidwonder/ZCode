@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-disable max-lines -- 会话 case 审计需要集中维护 catalog、coverage、fault、backlog 与 worksheet 的一致性口径。 */
 
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,7 @@ import {
   buildFormalAdmissionAuditIntegration,
   getCoverageAuditExitCode,
 } from "./lib/conversation-session-formal-admission-audit.mjs";
+import { inspectCoverageMatrices } from "./lib/retired-app-unit-evidence.mjs";
 import { inspectConversationSessionFormalAdmission } from "./lib/conversation-session-formal-admission.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -63,9 +64,8 @@ const GENERATED_MARKDOWN_DOCS = {
 };
 const MAIN_AUTOMATION_SPEC_PATH_PREFIXES = [
   "packages/desktop/test/e2e/",
-  // A12 的 accepted-input recovery 由 focused UI unit 独立证明；只放行该文件，
-  // 避免把 coverage matrix 中以 `、` 聚合的 UI 辅助清单误当成单个 spec 路径。
-  "packages/ui/test/v4SessionDataLayer.test.ts",
+  // 修复原因：App 单测退役后不能继续接纳已删 UI 文件；正文退役说明不会移除机器索引。
+  // A12 的自动化缺口记为 missing，保留的 CLI 证据仍按下列明确路径接纳。
   "apps/zcode-cli/packages/core/tests/",
   // 修复原因：普通 retry UI 退役后，K10/K11 的稳定命令门禁证据只保留在
   // bootstrap 原生命令 focused suite；精确放行该文件，避免把其它补充证据误计入 formal E2E。
@@ -245,6 +245,8 @@ const backfillPlanJsonOutput = args.has("--backfill-json");
 const workflowBoardMarkdownOutput = args.has("--workflow-board-md");
 const requireComplete = args.has("--require-complete");
 const [rawDecisionAnswersPath] = readOptionValues(rawArgs, "--answers-path");
+// CI 在审计失败时于 WDIO 前退出、没有 E2E 报告；MR 增量 job 读这份 JSON 判断是否标记 Draft。
+const [jsonOutPath] = readOptionValues(rawArgs, "--json-out");
 const decisionAnswersPath =
   rawDecisionAnswersPath?.trim() || DECISION_ANSWERS_PATH;
 const usesCustomDecisionAnswersPath =
@@ -2045,7 +2047,7 @@ async function main() {
     ].map((path) => readFile(resolve(REPO_ROOT, path), "utf8")),
   );
 
-  const errors = [];
+  const errors = await inspectCoverageMatrices(REPO_ROOT);
   const formalAdmission =
     await inspectConversationSessionFormalAdmission(formalAdmissionRoot);
   const formalAdmissionAudit =
@@ -3203,6 +3205,13 @@ async function main() {
           staleCount: 0,
         }
       : await checkGeneratedMarkdownDocs(summary, errors);
+
+  // 写在所有检查之后：errors 已是最终结果，内容与 --json 输出相同；不影响下面的文本输出。
+  if (jsonOutPath) {
+    const outPath = resolve(jsonOutPath);
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, `${JSON.stringify(summary, null, 2)}\n`, "utf-8");
+  }
 
   if (backfillPlanJsonOutput) {
     console.log(JSON.stringify(summary.decisionBackfillPlan, null, 2));

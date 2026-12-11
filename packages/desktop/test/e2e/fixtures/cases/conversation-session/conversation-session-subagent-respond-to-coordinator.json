@@ -1,7 +1,7 @@
 {
   "version": 1,
   "caseName": "conversation-session-subagent-respond-to-coordinator",
-  "spec": "./test/e2e/conversation-session/conversation-session-subagent-respond-to-coordinator.test.ts",
+  "spec": "./test/e2e/conversation-session/subagents/conversation-session-subagent-respond-to-coordinator.test.ts",
   "providerFixtures": [
     "./test/e2e/fixtures/upstream/common.json",
     "./test/e2e/fixtures/upstream/conversation-session/conversation-session-subagent-respond-to-coordinator.json"
@@ -125,7 +125,7 @@
       "kind": "main",
       "timingPolicy": "task-notification",
       "source": "synthetic",
-      "syntheticReason": "证明 child 最终仍通过标准 background completion notification 收口。 验证来源提示及非用户授权边界。 新轮通知完整正文只包一对 system-reminder，MCS 开关下均保持 user。"
+      "syntheticReason": "证明 child 最终仍通过标准 background completion notification 收口。 验证来源提示及非用户授权边界。 每条新轮通知各包一对 system-reminder，MCS 开关下均保持 user。"
     },
     {
       "id": "upstream-subagent-response-memory-extraction-noop",
@@ -133,20 +133,6 @@
       "timingPolicy": "fast-text",
       "source": "synthetic",
       "syntheticReason": "Memory extraction 默认在成功 Main turn 后异步运行；本 case 仅用 Nothing to save 收口，避免隐藏请求干扰严格 replay，不扩展 Memory 产品语义。"
-    },
-    {
-      "id": "upstream-task-output-card-tool-call",
-      "kind": "main",
-      "timingPolicy": "fast-tool-use",
-      "source": "synthetic",
-      "syntheticReason": "复用 BG25 已完成的真实 background Agent，验证 TaskOutput display 到专属卡片的完整链路。"
-    },
-    {
-      "id": "upstream-task-output-card-result-consumed",
-      "kind": "main",
-      "timingPolicy": "fast-text",
-      "source": "synthetic",
-      "syntheticReason": "证明 TaskOutput 成功结果进入 provider continuation，并让专属卡片稳定收口。"
     },
     {
       "id": "upstream-tool-renderer-error-title",
@@ -195,21 +181,7 @@
       "kind": "main",
       "timingPolicy": "task-notification",
       "source": "synthetic",
-      "syntheticReason": "让 error child 通过标准 completion notification 收口，并为后续 TaskOutput 错误 turn 建立稳定 idle 前置状态。 验证来源提示及非用户授权边界。"
-    },
-    {
-      "id": "upstream-tool-renderer-error-task-output-call",
-      "kind": "main",
-      "timingPolicy": "fast-tool-use",
-      "source": "synthetic",
-      "syntheticReason": "使用不存在的稳定 task id 触发 TaskOutput handler error，并验证真实 V4 error projection。"
-    },
-    {
-      "id": "upstream-tool-renderer-error-task-output-consumed",
-      "kind": "main",
-      "timingPolicy": "fast-text",
-      "source": "synthetic",
-      "syntheticReason": "证明 TaskOutput handler failure 进入 provider continuation，并让专属 error card 稳定收口。"
+      "syntheticReason": "让 error child 通过标准 completion notification 收口，并让 parent 回到 idle。 验证来源提示及非用户授权边界。"
     },
     {
       "id": "incoming-tool-spawn",

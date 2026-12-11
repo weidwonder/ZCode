@@ -11,6 +11,7 @@ export interface SessionSubscriptionErrorPanelProps {
   sessionId: string;
   workspacePath: string;
   onReconnect: () => void;
+  reconnectLabel?: string;
 }
 
 export function SessionSubscriptionErrorPanel({
@@ -18,6 +19,7 @@ export function SessionSubscriptionErrorPanel({
   sessionId,
   workspacePath,
   onReconnect,
+  reconnectLabel,
 }: SessionSubscriptionErrorPanelProps) {
   const { intl } = useZCodeIntl();
   const openFeedbackSubmit = useFeedbackStore((state) => state.openSubmit);
@@ -42,6 +44,8 @@ export function SessionSubscriptionErrorPanel({
           intl.formatMessage({ id }, values),
       }),
       screenshots: [],
+      // 订阅出错的就是这条会话；侧栏窗格里出错时不能带成主会话的模型。
+      sessionId,
     });
     toast(intl.formatMessage({ id: "chat.error.feedbackOpened" }));
   }, [error, intl, openFeedbackSubmit, sessionId, workspacePath]);
@@ -54,7 +58,7 @@ export function SessionSubscriptionErrorPanel({
           {intl.formatMessage({ id: "chat.error.feedback" })}
         </Button>
         <Button type="button" data-testid={TID_V4_RETRY_SUBSCRIBE} onClick={onReconnect}>
-          {intl.formatMessage({ id: "workspaceSidebar.reconnect" })}
+          {reconnectLabel ?? intl.formatMessage({ id: "workspaceSidebar.reconnect" })}
         </Button>
       </div>
     </div>

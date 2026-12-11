@@ -1,8 +1,10 @@
+import type { ToolSearchDelivery } from "@zcode/contracts";
 import { OFF_PEAK_EXECUTION_TOOL_DENYLIST } from "@zcode/shared";
 import type {
   CompactPhase,
   CompactReason,
   MessageId,
+  ModelAnomalyGuardMarker,
   ModelStreamRecoveryStatus,
   Model,
   ModelSelection,
@@ -16,13 +18,16 @@ import type { ActiveTurnSteeringState } from "../types.js";
 import type { ModelToolContract, SubagentRunOptions } from "@zcode/contracts";
 import type { DrainedPendingInputDiagnostics, ModelExecutionContext } from "../types.js";
 import type { TurnMachineImpl } from "../deps.js";
-import type { RuntimeMessageEntry } from "../../agent/message-history.js";
+import type { RuntimeAttachmentEntry, RuntimeMessageEntry } from "../../agent/message-history.js";
+import type { InputAttachmentCollectionReason } from "../helpers/total-tokens-budget.js";
 
 export type PendingStreamRecoveryRequest = ModelStreamRecoveryStatus;
 
 export const RAPID_REFILL_TOOL_TURN_THRESHOLD = 3;
 export const MAX_CONSECUTIVE_RAPID_REFILLS = 3;
 export const AUTOMATION_MUTATION_TOOL_NAMES = ["CronCreate", "CronUpdate", "CronDelete"] as const;
+/** 执行轮自暂停工具；只在 loop 带 Host 准入注入的 automationId 时可见，不属于 mutation 列表。 */
+export const AUTOMATION_SELF_PAUSE_TOOL_NAME = "CronPauseSelf";
 const AUTOMATION_QUERY_ID_PREFIX = "automation-";
 /**
  * 闲时派发轮隐藏的工具；OffPeakList 只读保留。
@@ -74,6 +79,8 @@ export interface ReactiveCompactLoopContext {
 }
 
 export interface TurnRequestState {
+  /** 本次请求候选，只有提交有效 assistant 时才成为历史事实。 */
+  toolSearchDelivery?: ToolSearchDelivery;
   entries: readonly RuntimeMessageEntry[];
   outputTokenContinuationCount: number;
 }
@@ -115,9 +122,30 @@ export interface RegularTurnLoopState {
   /** 当前 query 已成功写入 provider 可见持久历史的 assistant/compact 产物数量。 */
   historyRoundCount: number;
   completedRealToolResultBatch: boolean;
+  /**
+   * 下一次 loop 迭代要准备 MCP 快照和输入附件时记录原因：轮首、完整工具批次之后、文本回复后续上 guide。
+   * 原因是唯一来源：MCP 快照刷新与通知取出看它是否为真，total_tokens_reminder 按原因决定是否提醒与重新起算。
+   */
+  normalInputPreparationPending: InputAttachmentCollectionReason | false;
+  pluginReferenceInput?: string;
+  /** 本轮 UserPromptSubmit 的上下文，等第一次输入附件收集写在输入附件批次末尾。 */
+  userPromptHookContext?: RuntimeAttachmentEntry;
+  /** 工具批次结算时本轮已被停止；决定中断标记用工具阶段的文字。 */
+  interruptedDuringToolBatch?: boolean;
   reactiveCompactAttemptedInCurrentModelStep: boolean;
   repeatedToolCallSignature?: string;
   repeatedToolCallStreakCount: number;
+  /**
+   * 最近 10 个已结算工具批次的「调用 + 结果」比较键（model-anomaly-fallbacks.md §4.3）；
+   * 新的用户输入进入当前 turn 时随 repeated streak 一起清空。
+   */
+  repeatedToolResultHistory?: string[][];
+  /** 已经为之提醒过的比较键；同一个键继续重复不再重复提醒。 */
+  repeatedToolResultWarnedKeys?: string[];
+  /** 当前模型请求链因重复循环已重发的次数（§5）；一次模型请求正常结束后清零。 */
+  repetitionLoopResendCount?: number;
+  /** 下一次模型请求要写入 `x-zcode-anomaly-guard` 的标记；请求发出时取走。 */
+  pendingAnomalyGuardMarkers?: ModelAnomalyGuardMarker[];
   pendingStreamRecoveryRequest?: PendingStreamRecoveryRequest;
   stopHookContinuationCount: number;
   /** 最终成功 product turn 的 raw transcript 起点；只有确认不再 continue 时才赋值。 */
@@ -130,6 +158,7 @@ export interface RegularTurnLoopState {
   /** 当前 Turn 的 provider-local history；Turn 结束后直接释放。 */
   turnRequestState: TurnRequestState;
   /** 当前 turn 不向 provider 暴露的工具名；registry 仍保留，供执行边界做纵深校验。 */
+  pluginDiscoveryUi?: boolean;
   toolDisallowlist?: readonly string[];
   traceId: TraceId;
   turnAbortSignal: AbortSignal;
@@ -192,6 +221,7 @@ export function recordCompactSuccess(
 }
 
 export function recordCompletedToolBatch(state: RegularTurnLoopState): void {
+  state.normalInputPreparationPending = "tool_batch";
   // 旧 guard 活在整个用户 turn，完整工具批次结束后仍保持 used，导致后续真实 overflow 无法再次 reactive compact。
   state.reactiveCompactAttemptedInCurrentModelStep = false;
   if (state.compactTracking) {

@@ -218,6 +218,8 @@ port B saturated/resync      -> 不影响 A
 
 下行帧必须按 `subscriptionId` 只送到 owner port，禁止 workspace 广播后再由客户端丢弃别人的帧。snapshot 整体替换；迟到帧 `toSeq <= localSeq` 静默丢弃；gap 只触发一个在途 resync，resume 再断档升级为强制 snapshot。attachment 重建或 CLI runtime epoch 变化后自动重订阅。relay/main 只透传 RPC payload 和连接级 `saturated/drained` 信号，不持有 session、stream、queue、snapshot 等 conversation 业务状态。
 
+冷恢复的会话身份只来自 host 可信注入的 `workspace`：`conversation/subscribe`，以及会在 runtime 不在内存时冷恢复的只读查询（`rowsRange`、`plans`、`fileChanges`、`fileRewindPreview`、附件读取与上传开始、workflow run 读面）和命令信封都带可选 `workspace`，renderer 不传。CLI 不能按存储的 cwd 重建身份：受管 worktree 会话的 key 是项目、cwd 是 worktree（`docs/git/worktree.md` §9.3）。host 对本地与远程 workspace 都注入：远程 workspace 的 host 是 Source Server Core，它与它启动的 CLI 来自同一 release。
+
 ACK 丢失或重连时，UI 通过 `commands/query`（每次最多 64 个 `{sessionId, commandId}`）对账。CLI 固定按“内存 LRU -> transcript/message anchor -> timeline marker -> fork child metadata -> discarded input ledger -> unknown”查找；同 key 的查询与执行共享 single-flight，避免查询窗口诱发重复执行。
 
 同一 `commandId` 已在执行时，duplicate request 与 `commands/query` 都等待该 in-flight command
@@ -437,9 +439,9 @@ queue 表示未来用户意图，不属于已完成历史。所有来自桌面�
 
 edit、compact、fork 不应改写 queue 内容；fork 新 session 不复制父 queue。queue 真正消费时，才按消费时 session 的最新上下文、模型、思考深度执行。
 
-`editQueueItem` 原地修改权威 item，保留 ID、位置、attachments、client 和来源 command。`sendQueuedNow` 采用 `reserve -> stop barrier -> start/promote -> remove`：只有启动成功才移除；timeout 或失败释放 reservation，原 item 原位保留；连续点击或跨端竞争只能有一个 reservation owner。
+`editQueueItem` 原地修改权威 item 的文本、附件与模型/mode/Plan 配置，保留 ID、位置、kind、client 和来源 command，并释放编辑锁。编辑期间 `lockQueueItemEdit` 冻结该项（`queueItem.editLock`），自动 promotion 到冻结队首即暂停；冻结项拒绝 send-now/delete/reorder，`releaseQueueItemEdit` 可由任意端解除（见 [Composer 编辑态](ui/composer-edit-mode.md)）。`sendQueuedNow` 采用 `reserve -> stop barrier -> start/promote -> remove`：只有启动成功才移除；timeout 或失败释放 reservation，原 item 原位保留；连续点击或跨端竞争只能有一个 reservation owner。
 
-queue 只保证当前 CLI 进程内可靠。CLI runtime restart 后，上一进程已 admitted 但尚未进入 transcript 的输入进入 discarded ledger，`commands/query` 返回 `fault.command.inputDiscardedOnRestart` 及持久 `delivery`。UI 的 24 小时 pending-command registry 只覆盖投递未知窗口（敏感 interaction 只存 digest）：queue/guided projection 一到即清账；restart query 的 `queue/guide` 与无权威结论的 `unknown` 静默清账且不显示 UI 错误；只有未进入 transcript 的 `startNow` 提示用户确认重发，禁止自动恢复或自动重放。
+queue 只保证当前 CLI 进程内可靠。CLI runtime restart 后，上一进程已 admitted 但尚未进入 transcript 的输入进入 discarded ledger，`commands/query` 返回 `fault.command.inputDiscardedOnRestart` 及持久 `delivery`。UI 的 24 小时 pending-command registry 只覆盖投递未知窗口（敏感 interaction 只存 digest）：queue/guided projection 一到即清账；restart query 的 `queue/guide` 静默清账；无权威结论的 `unknown` 保留待确认线索直到明确结果、权威投影或既有 TTL，且不显示 UI 错误；只有未进入 transcript 的 `startNow` 提示用户确认重发，禁止自动恢复或自动重放。
 
 background result 如果在 foreground busy、compact、goal verifier 或 held queue 阶段返回，必须先进入 `continuation-inbox` 或等价的 deferred queue item。它可以在后续 provider 请求中以 `role=user` 出现，但 queue/event 必须保留 `origin=backgroundResult`，避免被误当作用户手写 query、误开放 edit，或被 fork child 复制为 pending future input。
 
@@ -458,7 +460,7 @@ background result 真正触发 model-only wake 时，无论 live 还是 cold 都
 
 `guide` 模式不表示可以改写已经发给 provider 的 in-flight 请求。它只允许把完整 input intent 提交给运行时的 turn-steer 机制，等待运行时确认注入、拒绝或回退。guide 不适用、带 attachments、compact/verifier busy 或 runtime 拒绝 steer 时，必须以原字段回退 CLI queue。empty、超限或 admission/runtime reject 必须返回显式 `rejected/failed`，让 UI 保留文本与附件。无论是 `queue` 还是 `guide`，用户输入都必须保留：不能从 composer 或临时状态消失后，既不在 queue/guided row/transcript 中，也没有显式 `rejected/failed/discarded` 结果。
 
-运行时确认注入一条 guide 后，产品轮次不变，但 CLI 必须在 `turnHeader.workSegments` 中关闭上一 visual work segment，并以 guided user 的稳定实体 ID 开启新 segment。UI 为每个 segment 独立展示和折叠“已工作/工作中”；这只是工作区边界，不改变最终 assistant 的 fork/retry/action 归属。
+运行时确认注入一条 guide 后，产品轮次不变，但 CLI 必须在 `turnHeader.workSegments` 中关闭上一 visual work segment，并以 guided user 的稳定实体 ID 开启新 segment。同一次取出的多条 guide（两条之间没有主模型 step）只由第一条开启一个 segment，后续 guide 并入该段；两条 guide 之间有模型 step 时，即使这一步没有可见行，后一条也开启新 segment。CLI 按模型 step 判定边界：live 由主模型流事件与主轮 `ModelComplete` 关闭当前取出，cold hydration 为每条 assistant 消息合成同样的流起始事件，两边得到同一份 segment。UI 只按 `workSegments[].triggerEntityId` 切分视觉工作段，不自行判断是否同一次取出；缺少 turn header 或 `workSegments` 的旧快照才回退为“上一行已是 guided user 时并入”。UI 为每个 segment 独立展示和折叠“已工作/工作中”；这只是工作区边界，不改变最终 assistant 的 fork/retry/action 归属。
 
 `followupInput.mode` 只决定普通 assistant 运行态中普通文本是排队还是尝试 guide。对于 `activeWork.kind=compact`、`activeWork.kind=goalVerifier` 等 `sessionEnded=false` 但不可 steer 的上下文，guide 不生效，普通文本和 `/goal` 都按 deferred input 进入 queue。
 
@@ -524,6 +526,17 @@ Fork 是从父 session 的某个稳定 assistant turn 派生 child session。它
 | `fork.backgroundPolicy` | 父 session 的 live background bash/subagent、pending background result 和 continuation inbox 不复制到 child；已在 fork 点之前 materialize 成稳定 transcript 的 background result 才会随历史复制 |
 | `fork.workspacePolicy` | running fork 只复制对话，不 rewind 共享 workspace；completed/idle 既有 checkpoint 行为本轮不扩大 |
 | `fork.timeline` | fork notice 是 turn boundary，不进入 assistant 工作历史，也不被“已工作”折叠 |
+| `fork.failure` | 桌面与手机收到非 accepted/duplicate ACK 或传输失败时显示本地化失败提示，保留当前任务，不自动重试；失败原因进入诊断日志 |
+| `fork.targetCwd` | 可选 `{ cwd, childSessionId, worktreeCreation }`。缺省时 child 在父 cwd；带上时 child 留在父 workspace，cwd 换成受管 worktree，ID 用 Host 预分配值，仍只复制对话 |
+
+`forkAssistant.targetCwd`（受管 worktree 的“在新 worktree 中分叉”使用，见 `docs/git/worktree.md` §8.2、§9.3）：
+
+- payload schema 是 strict 的 `{ cwd: string; childSessionId: string; worktreeCreation: { path, sha, ref, output } }`，App 与 CLI 共用 `@zcode/protocol` 中的同一份 schema。附加目录不在 payload 里，由 Host 在 child 的 create/resume/subscribe 时下发。
+- child 留在父会话的 workspace（key 与进程不变），`directory`/`path` 为 `cwd`，`projectID` 按 cwd 映射回源仓库的路径派生；父 session 的会话级 `allow` 规则不进入 child，`deny`/`ask`/`mode` 保留。不回退、不恢复任何目录的 checkpoint。child 时间线在 fork 分隔标记后显示 `worktreeCreated` 标记。
+- 幂等键仍是 fork 命令的 `commandId`：同一 commandId 重试返回同一 child。
+- 本地与远程 workspace 都支持（`docs/git/worktree.md` §3.13）。远程 child 的 `workspaceID` 沿用父会话的项目 identity，`directory` 为远端机器上的 cwd。
+- Host 必须先确认 `runtime/capabilities.worktreeCwd === true` 才能发送该字段。旧 CLI 会静默丢弃未知字段并 fork 到父目录。
+- 不带 `targetCwd` 的 fork 在 worktree 会话中执行时，child 的 `directory` 继承父会话的 worktree；Host 首次写入 child 任务行时从父行继承 `root_path` 与 `worktree_root`（`docs/git/worktree.md` §3.6）。
 
 Fork 的允许性按“历史是否稳定”裁决：
 
@@ -570,8 +583,7 @@ map。legacy workspace fork 可以保留原 checkpoint 策略，但 V4 入口不
   input；它可以是普通 text query 或用户提交的 goal input。更早 real-user input、synthetic/
   model-only/background result、assistant、tool 和 timeline 都不提供 edit。
 - latest real-user input 无论是否已被 compact summary 覆盖，都在原 session 通过 append-only
-  branch cut rewind 到该 intent，再用编辑后的完整 intent 重跑；text 仍走 `sendText`，goal
-  仍走 `sendGoalCommand`。旧 message/part 不物理删除，但不再属于 active projection、模型上下文
+  branch cut rewind 到该 intent，再用新输入解析得到的完整 intent 执行（包括 text、goal、compact、resumeGoal、side）。Retry 保留原 kind；Edit 不受原 kind 限制。旧 message/part 不物理删除，但不再属于 active projection、模型上下文
   或冷恢复分支；显式 `forkAssistant` 是唯一创建 child 的入口。
 - branch cut 必须先于 compact scope 应用：先得到 `kept prefix + branch cut 后新消息`，再在这条
   active branch 内选择最后一个 compact boundary 构建模型历史。跨过的 compact summary、
@@ -656,9 +668,11 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `stop` | toolbar | stop current session activity | current session active work |
 | `forkAssistant` | turn actions | fork intent | latest/old assistant turn |
 | `retryTurn` | 协议兼容入口（产品 UI 已隐藏） | retry intent | latest assistant turn |
-| `editUserQuery` | real-user row actions | edited text/goal text；保留原 intent kind | latest real-user input |
+| `editUserQuery` | composer 编辑态 | newText + replacementKind + attachments/context + submission config；回退后按新 intent 执行 | latest real-user input |
 | `sendQueuedNow` | queue actions | queue item id | `queueItem` |
-| `editQueueItem` | queue actions | edited queue content | `queueItem` |
+| `lockQueueItemEdit` | queue actions | queue item id + editorId | `queueItem` |
+| `editQueueItem` | composer 编辑态 | edited text + attachments + modelSelection/mode/planEnabled + editorId | `queueItem`（须持有锁） |
+| `releaseQueueItemEdit` | composer 取消 / queue「解除」 | queue item id | `queueItem` |
 | `reorderQueueItem` | queue actions | new order | `queueItem` |
 | `deleteQueueItem` | queue actions | queue item id | `queueItem` |
 | `switchModelConfig` | toolbar/model selector | provider/model/thought config | current session |
@@ -721,7 +735,7 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `acceptedInputHasSingleAuthority` | 所有端已提交 busy/running 输入按 CLI admission 顺序进入同一 FIFO；host/runtime/UI 不保留第二份权威队列 | accepted |
 | `acceptedInputAlwaysAccountedFor` | 每条已提交输入必须且只能处于 queue、guided row、transcript、explicit rejected/failed/discarded 之一 | accepted |
 | `sourceCommandIdEndToEnd` | queue item、drain/guided event、user row、message anchor、marker、fork child metadata 保留原始 sourceCommandId | accepted |
-| `restartDiscardRespectsDeliveryLifetime` | CLI restart 后未完成 admitted input 明确 discarded；旧 runtime 的 `queue/guide` 与无权威结论的 `unknown` 静默结算且不显示 UI 错误，只有未进入 transcript 的 `startNow` 提示确认重发，禁止自动重放 | accepted |
+| `restartDiscardRespectsDeliveryLifetime` | CLI restart 后未完成 admitted input 明确 discarded；旧 runtime 的 `queue/guide` 静默结算；无权威结论的 `unknown` 保留待确认线索且不显示 UI 错误，只有未进入 transcript 的 `startNow` 提示确认重发，禁止自动重放 | accepted |
 | `stopButtonStableAcrossActiveWork` | assistant、compact、goal verifier、goal continuation、foreground subagent 等 active work 交接时，只要 session 仍可 stop，UI 停止按钮必须保持稳定，不因内部阶段切换而闪烁 | accepted |
 | `stopPausesActiveGoalTarget` | goal target 为 active 时，用户 stop 不管作用于 assistant、compact、goal verifier 还是 goal continuation，都必须把 target 置为非 active 的暂停态 | accepted |
 | `cancelledTurnColdHydrationParity` | 用户 stop 产生的 typed/legacy ZCode cancellation 在 live 与 cold hydration 后都必须归约为 `TurnComplete(cancelled)`；不得产生 `TurnError`、`phase=error` 或 `control.lastError` | accepted |
@@ -733,11 +747,11 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `guideModePreservesMessage` | `guide` 模式下后续文本必须保留在 turn-steer/guided history 或 fallback queue，不能丢失 | accepted |
 | `runningCompactQueues` | `running` 时 `/compact` 作为 typed maintenance intent 进入统一 FIFO；不能当普通消息，也不能并发启动 compact | accepted |
 | `runningStableAssistantForkAllowed` | `running` 时可以 fork 更早 `completedSuccess` turn 最后一段 completed assistant；当前 streaming/interrupted/failed partial 和中间 assistant 段不能 fork | accepted |
-| `latestQueryEditPreemptsActiveTurn` | 只有最后一条 real-user input（text 或 goal）可以 edit；running 时提交 edit 等价先 stop 当前 active work，再从该 input 重跑且保留原 intent kind | accepted |
-| `compactCoveredLatestEditRewindsInPlace` | latest real-user input 已被稳定 compact summary 覆盖时，原 session append-only branch cut，重置被跨过的 compact 派生状态并按原 kind 重放；不创建 child、不追加 rewind reminder | accepted |
+| `latestQueryEditPreemptsActiveTurn` | 只有最后一条 real-user input（text 或 goal）可以 edit；running 时提交 edit 先 stop 当前 active work，再从该 input 回退并执行新 intent | accepted |
+| `compactCoveredLatestEditRewindsInPlace` | latest real-user input 已被稳定 compact summary 覆盖时，原 session append-only branch cut，重置被跨过的 compact 派生状态后执行新 intent；不隐式创建 child、不追加 rewind reminder；显式 Side 按其正常语义创建 child | accepted |
 | `latestAssistantRetryOnly` | 底层 capability 先锁定当前投影里全时间线最后一条 `assistantText` row，再要求同一 product turn 存在 `origin=realUser` 的 canonical user input；background result/goal continuation/mailbox 等 synthetic turn 和更早真实用户轮均不得获得 capability。产品 UI 在桌面、Web、手机端统一隐藏普通 assistant retry 入口，`canRetry` / `retryTurn` 仅为协议兼容继续保留 | accepted |
 | `retryPreservesFullIntent` | retry 从 canonical cause 恢复 input kind、text、attachments、goal intent、delivery/fallback 与来源 cause，禁止仅从可见文本重建 | accepted |
-| `goalInputUsesUnifiedEditTarget` | `goalSet` lifecycle 不产 marker；用户 goal input 产 canonical visible real-user row，并与 text query 共用 `editUserQuery` target；重发仍是 `sendGoalCommand` | accepted |
+| `goalInputUsesUnifiedEditTarget` | `goalSet` lifecycle 不产 marker；用户 goal input 产 canonical visible real-user row，并与 text query 共用 `editUserQuery` target；新输入决定 kind；被撤销的目标设定与 branch cut 同事务恢复 | accepted |
 | `stopHighestPriorityCancelsForegroundWork` | stop 是最高优先级；必须终止当前 session 的 primary turn、foreground subagent、compact、goal verifier、goal continuation 和未确认 turn-steer | accepted |
 | `stopEndsAsInterruptedCompleted` | stop 终止所有 completion-blocking active work 后进入 `completed(interrupted)`，没有 paused 产品态 | accepted |
 | `stopKeepsQueueAndDisablesAutoDrain` | stop 后 queue 保留，`autoDrain=false` | accepted |
@@ -752,7 +766,7 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `forkInheritsSessionFutureState` | child 继承 fork 点持久化的 provider/model/思考深度和 fork 点之前的 goal 状态，但不继承父 session 后续 config 或 queue | accepted |
 | `forkTimelineIsBoundary` | fork notice 是 turn boundary，不进入 assistant 工作历史折叠 | accepted |
 | `editUserOnly` | 只能 edit latest real-user input（text query 或用户 goal input）；assistant/tool/timeline 不提供 edit | accepted |
-| `editKeepsQueue` | edit latest real-user input 会按原 intent kind 重跑分支，但 queue 原样保留 | accepted |
+| `editKeepsQueue` | edit latest real-user input 在回退后优先执行新输入，queue 原样保留 | accepted |
 | `sessionConfigScoped` | 模型、provider、思考深度是 session 级未来配置，不能串 session | accepted |
 | `queuedSubmissionPreservesSelection` | queue 保存完整 Submission；消费时继续使用入队时固定的 Provider、Model 与思考深度，Provider 配置在创建 Model 时读取最新事实 | accepted |
 | `crossSessionUnlimitedConcurrency` | 不同 session 可以真实并发运行，queue/模型/sidebar 互相隔离 | accepted |
@@ -760,7 +774,7 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `goalVerificationOutcomeSeparation` | verifier 正常判断未达成必须标为 `notSatisfied`；取消、接口失败、超时或内部异常才标为 `failed` | accepted |
 | `compactActiveWorkOperationLock` | `activeWork.kind=compact` 是 running 内部维护态；普通文本和 `/goal` 入队，compact、fork、edit、retry、sendQueuedNow 必须 reject | accepted |
 | `goalVerifierBusyRouting` | `activeWork.kind=goalVerifier` 是 running 内部验证态；普通文本、`/goal` 和 `/compact` 都作为未来意图入队，stop 可中断 verifier；latest user query edit 走 stop barrier 后重跑，fork 稳定历史允许，sendQueuedNow 走 stop barrier 后 drain | accepted |
-| `backgroundWakeStartsIndependentProductTurn` | background model-only wake 无论 live/cold 都创建独立 product turn；无可见 user trigger row且不得并入上一 real-user turn | accepted |
+| `backgroundWakeStartsIndependentProductTurn` | 空闲时的 background model-only wake 无论 live/cold 都创建独立 product turn；无可见 user trigger row且不得并入上一 real-user turn。已持久化为 `task_notification_steer` / `subagent_reply_steer` 的轮内通知不是 wake，仍属于原 product turn | accepted |
 | `stableForkIsAtomicAndFullyRemapped` | stable fork 只有在 child metadata、历史、goal/provenance 与全部 child-local references 原子写入并 remap 后才发布；失败不留半成品 child | accepted |
 
 ## Known Stable Guards
@@ -777,9 +791,9 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `unfinishedSessionGoalQueues` | `sessionEnded=false + sendGoalCommand` | `enqueue` | deferred `sendGoalCommand` 保留 goal 意图，消费时 set/update goal |
 | `runningCompactQueues` | `running + sendCompactCommand/clickCompact` | `enqueue` | 追加 kind=`compact` 的 queue item；不作为普通 user message；当前 work 结束后严格按 FIFO 执行 |
 | `runningStableAssistantForkAllowed` | `running + forkAssistant + stable historical assistant target` | `allow` | 创建 child；父 session 当前 active work、queue、background work 继续留在父 session |
-| `latestQueryEditPreemptsActiveTurn` | `running + editUserQuery + latest real-user input(text/goal)` | `allow` | 先执行 stop barrier；旧 work 清空后 rewind 并按原 kind 重跑；barrier 失败保留旧 work/input/branch，不启动 text/goal |
-| `compactCoveredLatestEditRewindsInPlace` | `editUserQuery + latest real-user input + coveredByStableCompact` | `allow` | 原 session append-only branch cut；重置跨过的 compact/microcompact 状态，按原 kind 重放，不创建或导航 child |
-| `goalInputUsesUnifiedEditTarget` | `editUserQuery + latest real-user input(kind=goal)` | `allow` | 按稳定 entity target rewind；重发 `sendGoalCommand` intent，goal input row 保持可见，不生成 `goalSet` marker |
+| `latestQueryEditPreemptsActiveTurn` | `running + editUserQuery + latest real-user input(text/goal)` | `allow` | 先执行 stop barrier；旧 work 清空后 rewind 并执行新 intent；barrier 失败保留旧 work/input/branch，不启动替换输入 |
+| `compactCoveredLatestEditRewindsInPlace` | `editUserQuery + latest real-user input + coveredByStableCompact` | `allow` | 原 session append-only branch cut；重置跨过的 compact/microcompact 状态，执行新 intent；仅显式 Side 创建/导航 child |
+| `goalInputUsesUnifiedEditTarget` | `editUserQuery + latest real-user input(kind=goal)` | `allow` | 按稳定 entity target rewind 并恢复目标之前的 Goal 状态（运行中的旧目标恢复为 paused），再按新 kind 执行；新 Goal 仍生成真实 user row，不生成 `goalSet` marker |
 | `latestQueryEditOnly` | `editUserQuery + non-latest real-user input` | `reject` | 历史 text/goal input 不提供 edit，避免 active branch 回退到旧上下文 |
 | `latestAssistantRetryOnly` | `retryTurn + non-latest assistantText row`，或 latest assistant 所在 turn 没有 `origin=realUser` 的 canonical user input | `reject` | 历史 assistant 回复和 background/synthetic 结果轮都不获得 retry capability；禁止跳过最新 synthetic assistant 回退到旧上下文。所有普通 assistant retry capability 均不渲染为产品 UI 入口 |
 | `activeWorkBlocksCompletion` | `assistantComplete + activeWork!=empty` | `system-transition` | 收口已完成 work，但 session 保持 busy，不开放 completed-only 操作 |
@@ -798,6 +812,7 @@ fork 目标只定义在 assistant message/turn 上。edit 目标只定义在 use
 | `forkDoesNotCopyQueue` | `forkAssistant` | `allow` | child 继承稳定历史和 fork 点配置，不复制父 queue |
 | `forkDoesNotCopyBackgroundWork` | `forkAssistant` | `allow` | child 不复制父 session 的 live background work 或 pending background result |
 | `queueContentIndependence` | `editQueueItem/reorderQueueItem/deleteQueueItem` | `allow` | 只改 queue，不触发消费 |
+| `queuedEditFreezesItemInPlace` | `lockQueueItemEdit/editQueueItem/releaseQueueItemEdit` | `allow/reject` | 仅 `queued` 且无锁的项可加锁；冻结项拒绝 send-now/delete/reorder，自动 promotion 到冻结队首暂停；`editQueueItem` 锁不符返回 `guard.queueEditLockLost` |
 
 ## Pending Product Boundaries
 

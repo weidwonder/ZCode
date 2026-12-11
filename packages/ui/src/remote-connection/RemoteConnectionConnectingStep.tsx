@@ -5,6 +5,7 @@ import {
   classifyRemoteConnectionError,
   resolveRemoteConnectionPresentation,
 } from "@/lib/remoteConnectionPresentation.js";
+import { describeSourceServerRunningTask } from "@/lib/sourceServerUpdateAction.js";
 import {
   RemoteConnectionStatusTag,
   RemoteConnectionKindTag,
@@ -21,7 +22,7 @@ import {
   AlertTriangleIcon,
   CheckIcon,
   ChevronRightIcon,
-  LoaderIcon,
+  LoaderCircle,
   MinusIcon,
   XIcon,
 } from "lucide-react";
@@ -47,7 +48,16 @@ const REMOTE_CONNECTION_PHASES = [
   ["identify", "remote.phase.identify"],
   ["deploy", "remote.phase.deploy"],
   ["handshake", "remote.phase.handshake"],
+  // 修复原因（R8）：带项目目录的连接在握手后还要让远端读取并登记该目录。这一步过去被算进
+  // “启动并检查兼容性”，远端读目录卡住时用户看到的是兼容性检查一直转圈。设备级连接没有这一步。
+  ["workspace", "remote.phase.workspace"],
 ] as const;
+
+function remoteConnectionPhases(includeWorkspace: boolean) {
+  return includeWorkspace
+    ? REMOTE_CONNECTION_PHASES
+    : REMOTE_CONNECTION_PHASES.filter(([key]) => key !== "workspace");
+}
 
 export type RemoteConnectionPhaseStatus = "pending" | "active" | "complete" | "failed";
 
@@ -74,15 +84,20 @@ function normalizeRemoteConnectionPhase(rawPhase: string): string | null {
 
 export function resolveRemoteConnectionPhases(
   logs: ReadonlyArray<Pick<RemoteConnectionLogEntry, "message" | "level">>,
-  options: { connectionReady?: boolean } = {},
+  options: { connectionReady?: boolean; includeWorkspace?: boolean } = {},
 ) {
+  const includeWorkspace = options.includeWorkspace === true;
+  const phaseList = remoteConnectionPhases(includeWorkspace);
   let activeIndex = -1;
   let failedIndex = -1;
   for (const log of logs) {
     const match = /^\[source-server:([^\]]+)\]/u.exec(log.message);
     if (!match) continue;
-    const phaseIndex = REMOTE_CONNECTION_PHASES.findIndex(
-      ([key]) => key === normalizeRemoteConnectionPhase(match[1]!),
+    const normalized = normalizeRemoteConnectionPhase(match[1]!);
+    // 设备级连接（目录为 /）也会读取目录，但不显示“打开项目目录”；它的结果归到最后一步。
+    const phaseIndex = phaseList.findIndex(
+      ([key]) =>
+        key === (normalized === "workspace" && !includeWorkspace ? "handshake" : normalized),
     );
     if (phaseIndex < 0) continue;
     activeIndex = Math.max(activeIndex, phaseIndex);
@@ -91,11 +106,13 @@ export function resolveRemoteConnectionPhases(
   // 修复原因：成功连接后 publish-online 不是 Renderer 日志流的可靠终结事件，
   // 仅按日志推断会出现顶部已连接但阶段轨永久停在握手中的状态。连接 session ready
   // 是同一条连接流程的权威终态；没有错误阶段时用它完成最终阶段，不改变连接中的日志进度。
+  // 带项目目录时，Source 上线（publish-online）之后还有“打开项目目录”，只有窗口连接 ready 才算完成。
   const connectionReady =
     (options.connectionReady === true ||
-      logs.some((log) => log.message.startsWith("[source-server:publish-online]"))) &&
+      (!includeWorkspace &&
+        logs.some((log) => log.message.startsWith("[source-server:publish-online]")))) &&
     failedIndex < 0;
-  return REMOTE_CONNECTION_PHASES.map(([key, titleId], index) => ({
+  return phaseList.map(([key, titleId], index) => ({
     key,
     titleId,
     status: (failedIndex === index
@@ -131,10 +148,12 @@ export function resolveRemoteOperationProgress(
   // 说明该操作已结束，按尚无日志展示，等下一次尝试由 Host 替换日志。
   const tail = allLogs.at(-1);
   const logs = tail && (tail.phase === "ready" || tail.level === "error") ? [] : allLogs;
+  // Source 的操作日志在上线（ready）时结束，不含“打开项目目录”；设备进度固定为四步。
+  const phaseList = remoteConnectionPhases(false);
   let index = 0;
   for (const log of logs) {
     const key = normalizeRemoteConnectionPhase(log.phase);
-    const found = REMOTE_CONNECTION_PHASES.findIndex(([phase]) => phase === key);
+    const found = phaseList.findIndex(([phase]) => phase === key);
     if (found > index) index = found;
   }
   const latest = logs.at(-1);
@@ -142,8 +161,8 @@ export function resolveRemoteOperationProgress(
     latest?.progress !== undefined && (latest.phase === "upload" || latest.phase === "download");
   return {
     index,
-    total: REMOTE_CONNECTION_PHASES.length,
-    titleId: REMOTE_CONNECTION_PHASES[index]![1],
+    total: phaseList.length,
+    titleId: phaseList[index]![1],
     ...(transfer ? { percent: Math.floor(latest.progress! * 100) } : {}),
     ...(logs[0] ? { startedAt: logs[0].timestamp } : {}),
   };
@@ -161,6 +180,7 @@ export function resolveRemoteConnectionPhaseSub(
     installConfirmationPending?: boolean;
     deployErrorReason?: string;
     rawPhase?: string;
+    workspacePath?: string;
   },
 ): { id: string; values?: Record<string, string> } | null {
   switch (phase.key) {
@@ -209,6 +229,10 @@ export function resolveRemoteConnectionPhaseSub(
       return phase.status === "active" && context.rawPhase === "restart"
         ? { id: "remote.phaseSub.restarting" }
         : null;
+    case "workspace":
+      return phase.status === "active" && context.workspacePath
+        ? { id: "remote.phaseSub.workspaceReading", values: { path: context.workspacePath } }
+        : null;
     case "ready":
       return phase.status === "complete" || phase.status === "active"
         ? { id: "remote.phaseSub.readyOnline" }
@@ -235,7 +259,12 @@ export function RemoteConnectionConnectingStep({
   onRetry,
   upgradeRequired = false,
   upgradeLoading = false,
+  updateCancelable = false,
   onUpgrade,
+  downgradedFrom,
+  downgradeVersion,
+  onDowngrade,
+  onReinstall,
   connectionReady = false,
   cancelled = false,
   onCancelConnection,
@@ -245,7 +274,10 @@ export function RemoteConnectionConnectingStep({
   onClose,
   onBackToDevices,
   backToDevicesLabel,
+  workspacePath,
 }: {
+  /** 本次连接要打开的远端项目目录；有值时显示“打开项目目录”这一步。 */
+  workspacePath?: string;
   forceUpdate?: { tasks?: SourceServerRunningTask[]; onConfirm: () => void; onCancel: () => void };
   credentials?: {
     passphrase: boolean;
@@ -280,7 +312,16 @@ export function RemoteConnectionConnectingStep({
   onRetry: () => void;
   upgradeRequired?: boolean;
   upgradeLoading?: boolean;
+  /** 向导持有的更新处于本机阶段，「取消连接」可用（R3 §6.3）；只在 upgradeLoading 时生效。 */
+  updateCancelable?: boolean;
   onUpgrade?: () => void;
+  /** 远端被旧版 Desktop 显式切回时被替换的版本；向导据此等待用户确认更新。 */
+  downgradedFrom?: string;
+  /** Desktop 较旧时可把远端切换到的本机版本。 */
+  downgradeVersion?: string;
+  onDowngrade?: () => void;
+  /** 「重新安装远端服务」（RDRI-01）；只在连接失败时显示，可用规则由向导按同一 helper 决定。 */
+  onReinstall?: () => void;
   connectionReady?: boolean;
   cancelled?: boolean;
   onCancelConnection?: () => void;
@@ -306,22 +347,23 @@ export function RemoteConnectionConnectingStep({
     : installConfirmation || forceUpdate
       ? "deploy"
       : undefined;
-  const phases = resolveRemoteConnectionPhases(logs, { connectionReady }).map(
-    (phase, index, all) => {
-      const waitingIndex = all.findIndex((item) => item.key === waitingPhase);
-      if (waitingIndex >= 0)
-        return {
-          ...phase,
-          status: (index < waitingIndex
-            ? "complete"
-            : index === waitingIndex
-              ? "active"
-              : "pending") as RemoteConnectionPhaseStatus,
-        };
-      if (loading && !logs.length && index === 0) return { ...phase, status: "active" as const };
-      return phase;
-    },
-  );
+  const phases = resolveRemoteConnectionPhases(logs, {
+    connectionReady,
+    includeWorkspace: Boolean(workspacePath),
+  }).map((phase, index, all) => {
+    const waitingIndex = all.findIndex((item) => item.key === waitingPhase);
+    if (waitingIndex >= 0)
+      return {
+        ...phase,
+        status: (index < waitingIndex
+          ? "complete"
+          : index === waitingIndex
+            ? "active"
+            : "pending") as RemoteConnectionPhaseStatus,
+      };
+    if (loading && !logs.length && index === 0) return { ...phase, status: "active" as const };
+    return phase;
+  });
   const logTime = (timestamp: string) => {
     const parts = String(timestamp).match(/(\d{1,2}):(\d{2}):(\d{2})/u);
     if (!parts) return mountedAt;
@@ -400,17 +442,23 @@ export function RemoteConnectionConnectingStep({
   }, [logs.length, latestLogId, latestLogTimestamp]);
 
   const handleOpenFeedback = async () => {
-    // 远程连接失败时用户看到的是连接日志现场。
-    // 反馈入口只预填脱敏后的错误摘要，附件由用户主动选择。
+    // Bug 原因（ZCT-2128076327787577344）：更新进行中 errorMessage 仍是上次连接的“需要升级”，
+    // 面板标题已改为更新中，反馈却直接用 errorMessage，上传中提交的摘要成了“需要先升级”。
+    // 修复：更新进行中按面板当前展示的状态填写标题与摘要（规格：更新中优先于需升级错误）。
+    const feedbackSummary = upgradeLoading
+      ? intl.formatMessage({ id: "remote.connectingSubtitleUpdating" })
+      : errorMessage;
+    // 入口草稿曾显式关闭日志，覆盖表单默认值，导致连接反馈只有正文而没有诊断附件。
+    // 新反馈统一默认开启，用户仍可在表单中取消勾选；正文保留脱敏连接日志。
     openFeedbackSubmit({
       title:
-        errorMessage.slice(0, 80) ||
+        feedbackSummary.slice(0, 80) ||
         intl.formatMessage({ id: "feedback.submit.template.section.remoteConnectFailed" }),
       type: "bug",
       module: kind === "ssh" ? "SSH连接失败" : kind === "wsl" ? "WSL连接失败" : "Agent任务执行失败",
       severity: "P2-中",
-      includeLogs: false,
-      description: buildRemoteConnectionFeedbackDescription(errorMessage, logs, (id, values) =>
+      includeLogs: true,
+      description: buildRemoteConnectionFeedbackDescription(feedbackSummary, logs, (id, values) =>
         intl.formatMessage({ id }, values),
       ),
       screenshots: [],
@@ -486,7 +534,7 @@ export function RemoteConnectionConnectingStep({
           className={cn("flex items-center gap-2 text-ui-sm font-medium", presentation.foreground)}
         >
           {upgradeLoading ? (
-            <LoaderIcon className="size-4 shrink-0 animate-spin" />
+            <LoaderCircle className="size-4 shrink-0 animate-spin" />
           ) : (
             <AlertTriangleIcon className="size-4 shrink-0" />
           )}
@@ -503,6 +551,14 @@ export function RemoteConnectionConnectingStep({
             <p className="text-ui-xs text-remote-foreground-muted">
               {intl.formatMessage({ id: errorPresentation.reasonId })}
             </p>
+            {upgradeRequired && downgradedFrom ? (
+              <p className="text-ui-xs text-remote-foreground-muted">
+                {intl.formatMessage(
+                  { id: "remote.downgradedHint" },
+                  { from: downgradedFrom.replace(/^v/iu, "") },
+                )}
+              </p>
+            ) : null}
             <details ref={errorDetailsRef} className="text-ui-xs text-remote-foreground-muted">
               <summary className="cursor-pointer">
                 {intl.formatMessage({ id: "remote.error.details" })}
@@ -560,6 +616,10 @@ export function RemoteConnectionConnectingStep({
                 else if (presentation.primaryAction === "update-desktop")
                   void platform.executeDesktopCommand(DesktopCommandIds.CheckForUpdates);
                 else if (presentation.primaryAction === "update-server" && onUpgrade) onUpgrade();
+                // Bug 原因：等待安装确认时，这个按钮显示“安装并连接”，旧逻辑却落到不带确认的
+                // onRetry，再次得到“需要确认安装”。有安装确认时执行与安装面板相同的确认动作。
+                else if (presentation.primaryAction === "install" && installConfirmation)
+                  installConfirmation.onConfirm();
                 else if (
                   ["credentials", "edit-auth", "edit-host"].includes(presentation.primaryAction)
                 )
@@ -568,14 +628,42 @@ export function RemoteConnectionConnectingStep({
                   if (errorDetailsRef.current) errorDetailsRef.current.open = true;
                 } else onRetry();
               }}
-              disabled={loading || upgradeLoading}
+              // Bug 原因（ZCT-2117527614209818624）：更新期间这里一直禁用，本机下载卡住时用户无法退出。
+              // 本机阶段由 Host 报告可取消；进入远端阶段后仍禁用。
+              disabled={upgradeLoading ? !updateCancelable : loading}
             >
               {upgradeLoading ? (
-                <LoaderIcon className="size-3.5 animate-spin" aria-hidden="true" />
+                <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
               ) : null}
               {intl.formatMessage({
                 id: presentation.actionMessageId,
               })}
+            </Button>
+          ) : null}
+          {failed && !credentials && onReinstall ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-source-server-reinstall
+              onClick={onReinstall}
+              disabled={loading || upgradeLoading}
+            >
+              {intl.formatMessage({ id: "settings.source.reinstallRemoteService" })}
+            </Button>
+          ) : null}
+          {presentation.primaryAction === "update-desktop" && onDowngrade && downgradeVersion ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={onDowngrade}
+              disabled={loading || upgradeLoading}
+            >
+              {intl.formatMessage(
+                { id: "remote.action.downgrade-server" },
+                { version: downgradeVersion.replace(/^v/iu, "") },
+              )}
             </Button>
           ) : null}
           {onUseRemoteDownload && errorPresentation.allowRemoteDownload ? (
@@ -583,7 +671,15 @@ export function RemoteConnectionConnectingStep({
               {intl.formatMessage({ id: "remote.useRemoteDownload" })}
             </Button>
           ) : null}
-          <Button type="button" variant="secondary" size="sm" onClick={onBack}>
+          {/* Bug 原因（ZCT-2116085848489570304）：更新进行中返回配置再连接，会在上传期间对同一设备
+              再发起一次连接，打断更新的展示与原意图。更新期间始终禁用；本机阶段要退出时用「取消连接」。 */}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onBack}
+            disabled={loading || upgradeLoading}
+          >
             {intl.formatMessage({ id: "remote.backToConnection" })}
           </Button>
           <Button
@@ -669,6 +765,7 @@ export function RemoteConnectionConnectingStep({
               rawPhase,
               recognizedDeviceName,
               installConfirmationPending: Boolean(installConfirmation),
+              workspacePath,
               deployErrorReason: deploymentFailedLog?.message.replace(
                 /^\[source-server:[^\]]+\]\s*/u,
                 "",
@@ -708,7 +805,7 @@ export function RemoteConnectionConnectingStep({
                   ) : phase.key === waitingPhase ? (
                     <AlertTriangleIcon className="size-3 text-warning" />
                   ) : phase.status === "active" ? (
-                    <LoaderIcon className="size-3 animate-spin" />
+                    <LoaderCircle className="size-3 animate-spin" />
                   ) : phase.status === "failed" ? (
                     <XIcon className="size-3" />
                   ) : (
@@ -791,15 +888,19 @@ export function RemoteConnectionConnectingStep({
                       </p>
                       {forceUpdate.tasks?.length ? (
                         <ul className="space-y-1">
-                          {forceUpdate.tasks.map((task) => (
-                            <li
-                              key={`${task.workspaceIdentity ?? task.workspacePath}:${task.sessionId}`}
-                              className="break-all text-ui-sm"
-                            >
-                              <span>{task.sessionId}</span>
-                              <span className="ml-2 font-mono">{task.workspacePath}</span>
-                            </li>
-                          ))}
+                          {forceUpdate.tasks.map((task) => {
+                            // 清单也包含正在创建或删除的受管 worktree（docs/git/worktree.md §6.4）。
+                            const { key, label, path } = describeSourceServerRunningTask(
+                              task,
+                              (id) => intl.formatMessage({ id }),
+                            );
+                            return (
+                              <li key={key} className="break-all text-ui-sm">
+                                <span>{label}</span>
+                                <span className="ml-2 font-mono">{path}</span>
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : (
                         <p>
@@ -960,7 +1061,7 @@ export function RemoteConnectionConnectingStep({
         <Button
           type="button"
           variant="secondary"
-          disabled={upgradeLoading}
+          disabled={upgradeLoading && !updateCancelable}
           onClick={failed ? onClose : cancelled ? onRetry : onCancelConnection}
         >
           {intl.formatMessage({

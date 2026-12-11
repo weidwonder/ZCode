@@ -43,6 +43,8 @@ Agent 发起模型请求时，adapter 层已经会把 `TraceContext.traceId` 写
 
 `x-zcode-session-type` 表示请求所属会话的类型，`x-zcode-query-source` 表示本次请求的用途，
 两者独立。不能根据 `sessionId` 前缀、`querySource` 或 telemetry 的 `actorKind` 反推会话类型。
+会话用过哪些能力是第三个独立维度，由 `x-zcode-session-features` 承载，见
+`apps/zcode-cli/docs/design/v2/model/session-features-header.md`。
 runtime 在 `createRuntimeModel` 创建模型句柄时统一绑定分类，调用层只声明用途；绑定后的
 `generateText`、`streamText`、`bind` 均保留分类，标题、Memory、工具内部请求不再覆写为 `other`。
 
@@ -127,8 +129,11 @@ adapter retry 会为新的物理请求更新 `x-request-id`，但同一逻辑调
 ### OpenCode Go 会话 header
 
 `x-opencode-session` 只在请求 base URL 的 host 为 `opencode.ai` 或其子域、且规范化 path
-为 `/zen/go/v1` 时发送（忽略大小写、允许尾斜杠）。host + path 的组合避免把普通 Zen
-`/zen/v1` 或其他 OpenCode API 误判为 Go 入口，也不依赖可能变化的 provider id。值复用
+为 `/zen/go/v1`，或以 `/inference/go/` 开头时发送（忽略大小写、允许尾斜杠）。host + path 的组合
+避免把普通 Zen `/zen/v1`、`/inference/<provider>/...` 或其他 OpenCode API 误判为 Go 入口，也不依赖可能
+变化的 provider id。`/inference/go/` 前缀于 2026-12-01 加入：官方以 `https://opencode.ai/inference/go`
+作为 Go 的统一入口，其 Gemini 路径不带该 Header 时返回 400 `MissingSessionID`，见
+[Google Gemini 协议接入 §5](../../../apps/zcode-cli/docs/design/v2/model/google-gemini-protocols.md#5-opencode-go-会话-header)。值复用
 `normalizeModelSessionIdForAttribution()` 的结果：优先使用
 `traceContext.sessionId`，其次使用 `metadata.sessionId`，并去掉内部 `sess_`/子 agent 前缀；没有
 session id 时省略 header。该逻辑位于统一的 attribution header builder，provider 静态 header

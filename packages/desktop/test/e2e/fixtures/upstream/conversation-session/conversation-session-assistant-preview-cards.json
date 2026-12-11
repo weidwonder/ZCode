@@ -1,7 +1,7 @@
 {
   "version": 1,
   "caseName": "conversation-session-assistant-preview-cards",
-  "spec": "./test/e2e/conversation-session/conversation-session-assistant-preview-cards.test.ts",
+  "spec": "./test/e2e/conversation-session/presentation/conversation-session-assistant-preview-cards.test.ts",
   "fixtures": [
     {
       "id": "assistant-preview-cards-title",
@@ -54,6 +54,61 @@
           "inputTokens": 96,
           "outputTokens": 20,
           "text": "[APC Local Preview]({{browserFixtureUrl}})\n再次打开 {{browserFixtureUrl}}。\nE2E_ASSISTANT_PREVIEW_CARDS_LOCAL_URL_DONE"
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-url-boundary",
+      "description": "APC16 第一轮：本机网址紧跟全角/中文/通用标点、全角空格、半角括号和查询串。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定 assistant 文本中网址紧跟各类标点和非本机主机名的写法，稳定验证卡片识别边界，不评估模型生成质量。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"],
+        "lastUserMessageIncludes": [
+          "E2E_ASSISTANT_PREVIEW_CARDS_URL_BOUNDARY",
+          "E2E_BROWSER_FIXTURE_URL:"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "assistant-preview-cards-url-boundary",
+          "inputTokens": 96,
+          "outputTokens": 120,
+          "text": "APC16 原句：也可以在 oMLX 管理面板（{{browserFixtureUrl}}/admin）里给模型设置空闲自动卸载的 TTL，兼顾随叫随到。\n方头括号【http://localhost:41801/apc16-lenticular】后面\n直角引号「http://localhost:41802/apc16-corner」好\n书名号《http://localhost:41803/apc16-book》和\n弯引号“http://localhost:41804/apc16-quote”里\n省略号 http://localhost:41805/apc16-ellipsis…结束\n破折号 http://localhost:41806/apc16-dash——之后\n半角括号 (http://localhost:41807/apc16-ascii) 之后\n全角空格 http://localhost:41808/apc16-ideographic　下一句\n查询串 http://127.0.0.1:41809/apc16-query?q=1#h）后\nE2E_ASSISTANT_PREVIEW_CARDS_URL_BOUNDARY_DONE"
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-url-mixed",
+      "description": "APC16 第二轮：Markdown 链接、句末句号、中文路径、强调符、重复网址与非本机主机名。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定 assistant 文本中网址紧跟各类标点和非本机主机名的写法，稳定验证卡片识别边界，不评估模型生成质量。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"],
+        "lastUserMessageIncludes": ["E2E_ASSISTANT_PREVIEW_CARDS_URL_MIXED"]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "assistant-preview-cards-url-mixed",
+          "inputTokens": 96,
+          "outputTokens": 90,
+          "text": "[APC16 面板](http://localhost:41810/apc16-markdown)\n句末 http://localhost:41811/apc16-period.\n中文路径 http://localhost:41812/报告.html 完\n强调 **http://localhost:41813/apc16-bold**（说明）\n重复 http://localhost:41810/apc16-markdown）再提一次\n外网 http://localhost.example.com/apc16-not-local 和 http://127.0.0.1.nip.io/apc16-not-local 不出卡\nE2E_ASSISTANT_PREVIEW_CARDS_URL_MIXED_DONE"
         }
       }
     },
@@ -224,14 +279,14 @@
     },
     {
       "id": "assistant-preview-cards-office-pptx",
-      "description": "APC06/APC07 与 APC14 分别输出预置 stale source、Office/PDF 及一个缺失 PDF；本轮包含 PPTX 自动打开。",
+      "description": "APC06/APC07、APC14 与 APC17 分别输出预置 stale source、Office/PDF 及一个缺失 PDF；本轮包含 PPTX 自动打开。",
       "metadata": {
         "kind": "main",
-        "timingPolicy": "fast-text",
+        "timingPolicy": "delayed-text",
         "source": "synthetic",
-        "syntheticReason": "稳定给出 Unicode/空格文件引用和出现顺序，文件存在性与 renderer 仍走真实产品链路。"
+        "syntheticReason": "稳定给出 Unicode/空格文件引用和出现顺序，文件存在性与 renderer 仍走真实产品链路。延迟回复让 renderer 观察到 running 阶段：PPTX 自动打开只在本 renderer 观察到 running 边沿后才武装，整轮几十毫秒结束时 running 与 completedSuccess 会合并到同一次渲染而漏掉边沿。"
       },
-      "maxMatches": 2,
+      "maxMatches": 3,
       "match": {
         "method": "POST",
         "pathIncludes": "/messages",
@@ -240,11 +295,127 @@
       },
       "response": {
         "statusCode": 200,
+        "delayMs": 2000,
         "text": {
           "id": "assistant-preview-cards-office-pptx",
           "inputTokens": 128,
           "outputTokens": 48,
           "text": "assistant-preview-e2e/stale/旧 页面.html\nassistant-preview-e2e/stale/旧 说明.md\nassistant-preview-e2e/office/项目 简介.docx\nassistant-preview-e2e/office/年度 总结.xlsx\nassistant-preview-e2e/office/产品 路线.pptx\nassistant-preview-e2e/office/审计 报告.pdf\nassistant-preview-e2e/office/不存在.pdf\nE2E_ASSISTANT_PREVIEW_CARDS_OFFICE_PPTX_DONE"
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-reveal",
+      "description": "APC15 同一轮输出一份预置 DOCX 与一个无本地文件的 localhost 网址，验证文件卡菜单「在 Finder 中打开」与纯网址卡不显示该项。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定文件引用与动态端口 URL，文件存在性、卡片菜单与主进程 IPC 仍走真实产品链路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": [
+          "E2E_ASSISTANT_PREVIEW_CARDS_REVEAL",
+          "E2E_BROWSER_FIXTURE_URL:"
+        ],
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "assistant-preview-cards-reveal",
+          "inputTokens": 96,
+          "outputTokens": 24,
+          "text": "assistant-preview-e2e/office/项目 简介.docx\n[APC Reveal Link]({{browserFixtureUrl}})\nE2E_ASSISTANT_PREVIEW_CARDS_REVEAL_DONE"
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-body-link-reveal",
+      "description": "APC15 正文输出一个预置 DOCX 的 Markdown 文件链接和一个 office 目录链接，验证正文链接右键「在 Finder 中打开」：文件定位并选中、目录直接打开。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定正文 Markdown 文件与目录链接；文件存在性、正文链接右键菜单与主进程 IPC 仍走真实产品链路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": ["E2E_ASSISTANT_PREVIEW_CARDS_BODY_LINK_REVEAL"],
+        "bodyExcludes": ["Generate a concise title", "CRITICAL: Respond with TEXT ONLY"]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "assistant-preview-cards-body-link-reveal",
+          "inputTokens": 96,
+          "outputTokens": 32,
+          "text": "文件：[APC 正文文件链接](./assistant-preview-e2e/office/项目%20简介.docx)\n目录：[APC 正文目录链接](./assistant-preview-e2e/office/)\nE2E_ASSISTANT_PREVIEW_CARDS_BODY_LINK_REVEAL_DONE"
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-local-source-write",
+      "description": "APC15 真实 Write 一份 HTML，建立本轮 active fileChanges，供 localhost 预览卡映射 sourcePath。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定 Write 工具选择；文件写入、fileChanges 与卡片 sourcePath 映射仍走真实产品链路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": [
+          "E2E_ASSISTANT_PREVIEW_CARDS_LOCAL_SOURCE",
+          "E2E_BROWSER_FIXTURE_URL:"
+        ],
+        "bodyExcludes": ["Generate a concise title", "toolu_apc_local_source_write"]
+      },
+      "response": {
+        "statusCode": 200,
+        "toolUse": {
+          "id": "toolu_apc_local_source_write",
+          "name": "Write",
+          "input": {
+            "file_path": "assistant-preview-e2e/预览 源码/app 页面.html",
+            "content": "<!doctype html><html><body>APC15_SOURCE_HTML</body></html>"
+          }
+        }
+      }
+    },
+    {
+      "id": "assistant-preview-cards-local-source-final",
+      "description": "APC15 提到本轮写出的 HTML，并给出路径与之对应的 localhost 预览 URL（HTML 卡被 localhost 抑制，只剩网站卡）。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "动态端口 URL 由用户 marker 回填；localhost 路径与本轮 Write 路径一致，验证 sourcePath 定位与 URL 打开分离。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyIncludes": [
+          "E2E_ASSISTANT_PREVIEW_CARDS_LOCAL_SOURCE",
+          "toolu_apc_local_source_write"
+        ],
+        "bodyExcludes": ["Generate a concise title"]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "assistant-preview-cards-local-source-final",
+          "inputTokens": 96,
+          "outputTokens": 24,
+          "text": "已生成 assistant-preview-e2e/预览 源码/app 页面.html。\n本地预览：{{browserFixtureUrl}}\nE2E_ASSISTANT_PREVIEW_CARDS_LOCAL_SOURCE_DONE"
         }
       }
     },

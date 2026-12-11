@@ -82,6 +82,8 @@ const requiredDevPluginRuntimeBuilds = [
     packageName: `@zcode/${name}-plugin`,
     artifactPath: `${name}-plugin/dist/server.mjs`,
   })),
+  // Sites 面板的 MCP server 由插件自己构建；不构建时面板入口可见但 MCP 启动失败。
+  { packageName: "@zcode/zcode-site-plugin", artifactPath: "zcode-site-plugin/dist/server.mjs" },
 ];
 const defaultBuildFilters = [
   ...cliWorkspaceBuilds.map(({ packageName }) => packageName),
@@ -113,8 +115,8 @@ async function verifyRequiredDevPluginRuntimeArtifacts() {
  *
  * dev 只跑宿主平台，所以 platformKey 直接取 process；打包链的跨平台 target 由它自己解析。
  */
-function stageDevAgentBundle() {
-  stageAgentBundle({
+async function stageDevAgentBundle() {
+  await stageAgentBundle({
     repoRoot,
     platformKey: `${process.platform}-${process.arch}`,
   });
@@ -152,7 +154,19 @@ function runBootstrapWithRemoteBuild() {
 
 if (useBootstrapWithRemoteBuild) {
   runBootstrapWithRemoteBuild();
-  stageDevAgentBundle();
+  await stageDevAgentBundle();
+  stageDevCuaPluginRuntime({ env: cuaPluginRuntimeStagingEnv });
+  process.exit(0);
+}
+
+// 调用方担保产物就是本 checkout 刚构建的（例如测试池：准备阶段已在同一提交上跑过 bootstrap，
+// 执行机器从按源码指纹命中的构建缓存解压出 dist）时设置。跳过逐包 tsc 和插件构建，
+// 只校验入口产物、照常暂存。Windows 测试机上这一步每次 dev 启动要白跑两分钟以上。
+// 必须显式设置：不能用「dist 存在」推断已构建，见 runBootstrapWithRemoteBuild 的注释。
+if (process.env.ZCODE_DESKTOP_AGENT_PREBUILT === "1") {
+  await verifyRequiredDevPluginRuntimeArtifacts();
+  console.log("[build-desktop-agent-cli] ZCODE_DESKTOP_AGENT_PREBUILT=1：复用已构建的产物，只暂存");
+  await stageDevAgentBundle();
   stageDevCuaPluginRuntime({ env: cuaPluginRuntimeStagingEnv });
   process.exit(0);
 }
@@ -174,7 +188,7 @@ if (!useTurboBuild) {
     env: pnpmRunEnv,
     stdio: "inherit",
   });
-  stageDevAgentBundle();
+  await stageDevAgentBundle();
   stageDevCuaPluginRuntime({ env: cuaPluginRuntimeStagingEnv });
   process.exit(0);
 }
@@ -196,5 +210,5 @@ runCommand(
     stdio: "inherit",
   },
 );
-stageDevAgentBundle();
+await stageDevAgentBundle();
 stageDevCuaPluginRuntime({ env: cuaPluginRuntimeStagingEnv });

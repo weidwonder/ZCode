@@ -31,6 +31,8 @@ import {
 } from "@/components/ui/dropdown-menu.js";
 import { toast } from "@/components/ui/toast.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
+import { useSettings } from "@/hooks/useSettingService.js";
+import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
   TID_WORKSPACE_FILE_TREE_PANEL,
@@ -64,10 +66,7 @@ import {
   useWorkspaceFileSearchIndex,
   useWorkspaceFileSearchResults,
 } from "@/workspace-file-tree/useWorkspaceFileSearchIndex.js";
-import {
-  WORKSPACE_FILE_TREE_MASK_OFFSET_PROPERTY,
-  WorkspaceFileTreeList,
-} from "@/workspace-file-tree/WorkspaceFileTreeList.js";
+import { WorkspaceFileTreeList } from "@/workspace-file-tree/WorkspaceFileTreeList.js";
 import { WorkspaceFileTreeStickyFolders } from "@/workspace-file-tree/WorkspaceFileTreeStickyFolders.js";
 import {
   createWorkspaceFileTreeRowsFromSearchEntries,
@@ -99,9 +98,10 @@ export function WorkspaceFileTree({
   onOpenPreview,
 }: WorkspaceFileTreeProps) {
   const { intl } = useZCodeIntl();
+  // HTML 单击打开方式是本机界面偏好；远端 workspace 下也读本机设置。
+  const { settings: localSettings } = useSettings({ services: useBaseWorkspaceServices() });
   const platform = usePlatform();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
   const pendingActivePreviewRevealPathRef = useRef<string | null>(null);
   const pendingSearchDirectoryRevealPathRef = useRef<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -109,15 +109,6 @@ export function WorkspaceFileTree({
   const [showChangedOnly, setShowChangedOnly] = useState(false);
   const [showScrollBottomMask, setShowScrollBottomMask] = useState(false);
   const [hasScrollableFileTree, setHasScrollableFileTree] = useState(false);
-  const handleListRef = useCallback((node: HTMLDivElement | null) => {
-    listRef.current = node;
-    if (node) {
-      node.style.setProperty(
-        WORKSPACE_FILE_TREE_MASK_OFFSET_PROPERTY,
-        `${scrollRef.current?.scrollTop ?? 0}px`,
-      );
-    }
-  }, []);
   const treeData = useWorkspaceFileTreeData({
     workspacePath,
     workspaceIdentity,
@@ -362,12 +353,6 @@ export function WorkspaceFileTree({
     }
     const contentNode = scrollNode.firstElementChild;
     const updateScrollMask = () => {
-      // virtualizer 的 scrollOffset 需要经过 React 重渲染，拖拽滚动条时
-      // mask 会落后一帧。原生 scroll 回调直接更新 CSS 变量，与浏览器滚动同步绘制。
-      listRef.current?.style.setProperty(
-        WORKSPACE_FILE_TREE_MASK_OFFSET_PROPERTY,
-        `${scrollNode.scrollTop}px`,
-      );
       const hasOverflow = scrollNode.scrollHeight > scrollNode.clientHeight + 1;
       const isAtBottom =
         scrollNode.scrollTop + scrollNode.clientHeight >= scrollNode.scrollHeight - 1;
@@ -468,10 +453,13 @@ export function WorkspaceFileTree({
       if (row.type !== "directory") {
         return;
       }
+      const representedPaths = row.compactedPaths ?? [row.path];
       treeData.setExpandedPaths((current) => {
         const next = new Set(current);
-        if (next.has(row.path)) {
-          for (const path of row.compactedPaths ?? [row.path]) {
+        // 懒加载合并后可能只有前段路径已展开；只查末段会让首次折叠变成补加展开标记。
+        // 与行展示使用相同的组成路径，并在更新函数内读取最新集合，避免旧渲染状态干扰切换。
+        if (representedPaths.some((path) => current.has(path))) {
+          for (const path of representedPaths) {
             next.delete(path);
           }
           return next;
@@ -597,10 +585,12 @@ export function WorkspaceFileTree({
     getPathLeaf(workspacePath) ||
     intl.formatMessage({ id: "workspaceFileTree.title" });
   const editorState = {
+    workspaceRemoteSessionId,
     canOpenLocalFileManager,
     installedEditors: availableEditors,
     isRemoteWorkspaceFileTree,
     remoteTarget,
+    htmlClickOpensBrowser: localSettings?.fileTreeHtmlClickOpensBrowser === true,
   };
 
   return (
@@ -771,8 +761,6 @@ export function WorkspaceFileTree({
             }
             rows={visibleRows}
             virtualItems={virtualItems}
-            listRef={handleListRef}
-            stickyFolderCount={stickyFolderItems.length}
             totalSize={rowVirtualizer.getTotalSize()}
             emptyTitle={intl.formatMessage({
               id: hasActiveFileTreeFilter

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   type RemoteTargetSnapshot,
+  type SourceServerUpdateTarget,
   parseRemoteWorkspaceIdentity,
   buildRemoteHostWorkspaceIdentity,
 } from "@zcode/shared";
@@ -12,11 +13,15 @@ import type {
   RemoteProjectDirectory,
   RemoteProjectEntry,
   RemoteProjectHost,
+  RemoteProjectHostUpdateOutcome,
 } from "#src/remote-projects/contract.js";
 export { IRemoteProjectService } from "#src/remote-projects/contract.js";
 export { projectWorkspaceSettings } from "#src/remote-projects/workspace-settings.js";
+export { updateRemoteProjectHostServer } from "#src/remote-projects/server-update.js";
 export {
   createRemoteProjectConnectionAdmission,
+  releaseRemoteProjectProfileHost,
+  findRemoteProjectHostIdForProfile,
   remoteProjectHostIdForProfile,
   remoteProjectHostIdForTarget,
   prepareRemoteServerConnection,
@@ -24,6 +29,10 @@ export {
 
 import { text, targetSchema, rootSchema, cacheSchema } from "#src/remote-projects/validation.js";
 
+/** 手机按 code 区分结果；message 与 code 相同，兼容只读 message 的旧调用方。 */
+function codedError(code: string): Error {
+  return Object.assign(new Error(code), { code });
+}
 function write<T>(db: DatabaseSync, body: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -34,18 +43,6 @@ function write<T>(db: DatabaseSync, body: () => T): T {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
   }
-}
-function assertHostCapacity(db: DatabaseSync): void {
-  if (
-    Number(
-      db
-        .prepare(
-          "SELECT count(*) AS n FROM hosts WHERE host_id<>'local' AND target_json IS NOT NULL",
-        )
-        .get()?.n,
-    ) >= 20
-  )
-    throw new Error("remote-project.host-limit");
 }
 function entry(row: Record<string, unknown>): RemoteProjectEntry {
   return {
@@ -58,6 +55,7 @@ function entry(row: Record<string, unknown>): RemoteProjectEntry {
       row.legacy_workspace_json == null ? null : JSON.parse(String(row.legacy_workspace_json)),
     lastSyncedAt: row.last_synced_at == null ? null : Number(row.last_synced_at),
     ...(row.initial_position == null ? {} : { initialPosition: Number(row.initial_position) }),
+    ...(Number(row.cached_deleted) ? { deleted: true as const } : {}),
   };
 }
 /** 不含连接运行态的本机目录；调用方负责 SQLite 读事务。 */
@@ -94,12 +92,22 @@ export function createRemoteProjectService(options: {
   database(): Promise<DatabaseSync>;
   controller?: boolean;
   connectHost?(host: RemoteProjectHost): Promise<string>;
+  /** 按 Host 选线路并调用既有更新链；本模块不判断版本，也不持有更新状态。 */
+  updateHost?(
+    host: RemoteProjectHost,
+    input: { force: boolean; expectedTarget?: SourceServerUpdateTarget },
+  ): Promise<RemoteProjectHostUpdateOutcome>;
   readConnectionStates?(): Promise<
     ReadonlyMap<
       string,
       Pick<
         RemoteProjectHost,
-        "connectionStatus" | "lastConnectionError" | "lastConnectionStatus" | "upgradeTarget"
+        | "connectionStatus"
+        | "lastConnectionError"
+        | "lastConnectionStatus"
+        | "upgradeTarget"
+        | "errorCode"
+        | "canUpdateServer"
       >
     >
   >;
@@ -138,6 +146,8 @@ export function createRemoteProjectService(options: {
                 lastConnectionError: states.get(host.id)?.lastConnectionError,
                 lastConnectionStatus: states.get(host.id)?.lastConnectionStatus,
                 upgradeTarget: states.get(host.id)?.upgradeTarget,
+                errorCode: states.get(host.id)?.errorCode,
+                canUpdateServer: states.get(host.id)?.canUpdateServer,
               })),
             }
           : result;
@@ -159,15 +169,42 @@ export function createRemoteProjectService(options: {
         throw new Error("remote-project.host-removed");
       return connected;
     },
+    async updateHost(input) {
+      requireRemote(input.id);
+      const force = z.boolean().optional().parse(input.force) === true;
+      // Bug 原因（CR-01）：force 重试曾按当时的 Profile 重新生成执行目标；确认期间 Profile 原位改址后，
+      // 用户只确认过 A 的中断，force 却发给了 B。现在 force 必须带回首次拒绝时的目标，由更新链核验。
+      if (force && !input.expectedTarget)
+        throw codedError("remote-project.update-confirmation-required");
+      const host = (await service.readDirectory()).hosts.find((item) => item.id === input.id);
+      if (!host) throw codedError("remote-project.host-not-found");
+      if (!options.updateHost) throw codedError("remote-project.update-unavailable");
+      const outcome = await options.updateHost(host, {
+        force,
+        ...(input.expectedTarget ? { expectedTarget: input.expectedTarget } : {}),
+      });
+      if (outcome.status === "running-tasks") return outcome;
+      // Bug 原因（CR-02）：首次握手前就被判为需要更新的 Host 用地址身份；更新成功后的握手把成员合并到
+      // remote:server:<id> 并删除地址行，按旧 ID 回读必然误报 host-removed。这里按端口返回的解析身份回读。
+      // ID 未变时仍校验成员换代：更新期间在桌面移除并重加了连接，旧请求不能返回新成员实例。
+      // ID 已变时旧地址行已被 bindHost 按成员实例条件合并删除，合并目标可以是已存在的稳定 Host。
+      const updated = (await service.readDirectory()).hosts.find(
+        (item) =>
+          item.id === outcome.hostId &&
+          (outcome.hostId !== host.id || item.membershipId === host.membershipId),
+      );
+      if (!updated) throw codedError("remote-project.host-removed");
+      return { status: "updated", host: updated };
+    },
     async saveHost(input) {
       requireRemote(input.id);
       const target = targetSchema.parse(input.target);
       const db = await options.database();
       const result = write(db, () => {
+        // 历史和未完成连接曾挤满固定配额；保存量不再限额，连接并发仍由连接管理器控制。
         const existing = db
           .prepare("SELECT membership_id FROM hosts WHERE host_id=? AND target_json IS NOT NULL")
           .get(input.id);
-        if (!existing) assertHostCapacity(db);
         db.prepare(`INSERT INTO hosts(host_id,kind,target_json,membership_id,position) VALUES(?,?,?,?,(SELECT coalesce(max(position),-1)+1 FROM hosts))
           ON CONFLICT(host_id) DO UPDATE SET kind=excluded.kind,target_json=excluded.target_json,membership_id=excluded.membership_id`).run(
           input.id,
@@ -214,7 +251,6 @@ export function createRemoteProjectService(options: {
             (host) => host.id === input.resolvedId,
           );
           if (retained) return retained;
-          assertHostCapacity(db);
           // 重装后的 Source 属于新设备身份，确认只新增连接，不搬旧入口。
           db.prepare(`INSERT INTO hosts(host_id,kind,target_json,membership_id,position)
             VALUES(?,?,?,?,(SELECT coalesce(max(position),-1)+1 FROM hosts))
@@ -300,8 +336,9 @@ export function createRemoteProjectService(options: {
           .prepare("SELECT * FROM remote_project_entries WHERE host_id=? AND remote_project_id=?")
           .get(input.hostId, project.projectId);
         const id = old ? String(old.entry_id) : randomUUID();
-        db.prepare(`INSERT INTO remote_project_entries(entry_id,host_id,remote_project_id,cached_name,cached_roots_json,last_synced_at) VALUES(?,?,?,?,?,?)
-          ON CONFLICT(entry_id) DO UPDATE SET cached_name=excluded.cached_name,cached_roots_json=excluded.cached_roots_json,last_synced_at=excluded.last_synced_at`).run(
+        // 显式添加只针对可用项目（新建或恢复），删除态缓存随之清零。
+        db.prepare(`INSERT INTO remote_project_entries(entry_id,host_id,remote_project_id,cached_name,cached_roots_json,last_synced_at,cached_deleted) VALUES(?,?,?,?,?,?,0)
+          ON CONFLICT(entry_id) DO UPDATE SET cached_name=excluded.cached_name,cached_roots_json=excluded.cached_roots_json,last_synced_at=excluded.last_synced_at,cached_deleted=0`).run(
           id,
           input.hostId,
           project.projectId,
@@ -346,12 +383,14 @@ export function createRemoteProjectService(options: {
           return { applied: true, changed: true };
         }
         const roots = JSON.stringify(project.roots);
+        const deleted = project.deleted ? 1 : 0;
         db.prepare(
-          `UPDATE remote_project_entries SET remote_project_id=?,cached_name=?,cached_roots_json=?,last_synced_at=? WHERE entry_id=?`,
+          `UPDATE remote_project_entries SET remote_project_id=?,cached_name=?,cached_roots_json=?,cached_deleted=?,last_synced_at=? WHERE entry_id=?`,
         ).run(
           project.projectId,
           project.name,
           roots,
+          deleted,
           nextVersion(input.expectedLastSyncedAt),
           input.entryId,
         );
@@ -360,7 +399,8 @@ export function createRemoteProjectService(options: {
           changed:
             previous.remote_project_id !== project.projectId ||
             previous.cached_name !== project.name ||
-            previous.cached_roots_json !== roots,
+            previous.cached_roots_json !== roots ||
+            Number(previous.cached_deleted) !== deleted,
         };
       });
       // 不变内容仍消费版本，但不广播，避免刷新回读形成反馈循环。

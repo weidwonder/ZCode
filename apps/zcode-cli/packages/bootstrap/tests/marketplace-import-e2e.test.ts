@@ -26,8 +26,8 @@ function addViaFacade(source: string, storageRoot: string, workingDirectory: str
   });
 }
 
-function overview(storageRoot: string, workingDirectory: string) {
-  return getZCodePluginsOverview({
+async function overview(storageRoot: string, workingDirectory: string) {
+  return await getZCodePluginsOverview({
     pluginStorageRoot: storageRoot,
     workingDirectory,
     skipUserConfig: true,

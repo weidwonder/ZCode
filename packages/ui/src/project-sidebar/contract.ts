@@ -5,9 +5,11 @@ import type {
   CreateTaskRequest,
   RemoteWorkspaceRecoveryStatus,
 } from "@/app-shell/types.js";
-import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import type { Theme } from "@/useTheme.js";
-export { LEGACY_SINGLE_ROOT_PROJECT_PREFIX } from "@zcode/services";
+export {
+  LEGACY_SINGLE_ROOT_PROJECT_PREFIX,
+  isArchivedTaskDeletionBatchUnsupported,
+} from "@zcode/services";
 export type { WebRemoteControlMobileTaskView, WebRemoteControlStatus } from "@zcode/shared";
 export interface ProjectDevice {
   id: string;
@@ -23,6 +25,8 @@ export interface ProjectRowAction {
   run(): void;
   disabled?: boolean;
   destructive?: boolean;
+  /** 与上一组操作之间画分隔线；首项忽略。 */
+  separatorBefore?: boolean;
 }
 export {
   buildRemoteHostWorkspaceIdentity,
@@ -66,7 +70,16 @@ export interface ProjectAvailability {
   unresolved?: boolean;
 }
 export type { Locale, Theme };
-export type ProjectSidebarView = "projects" | "grouped" | "timeline";
+export type ProjectSidebarView = "projects" | "grouped" | "timeline" | "unread";
+/** 一次性展示意图，不是导航命令或任务事实。 */
+export interface TaskRevealRequest {
+  target: import("@zcode/services").ProjectTaskRef;
+  view: ProjectSidebarView;
+  expectedGroupId?: string | null;
+}
+/** 定位只需要路由身份和显示归属，不订阅会话活动或标题。 */
+export type TaskRevealTarget = import("@zcode/services").ProjectTaskRef &
+  Pick<import("@zcode/services").ProjectTask, "hostId" | "projectId" | "pinned">;
 export interface SidebarFileTreeTarget {
   workspacePath: string;
   workspaceName: string;
@@ -79,6 +92,20 @@ export interface SidebarFileTreeOpenRequest {
   id: number;
   target: SidebarFileTreeTarget;
 }
+export type { AppNavigationTarget, AppNavigationHandler } from "@zcode/shared";
+
+export type ProjectTaskNavigationResult =
+  | { status: "opened" }
+  | { status: "unavailable"; reason: string };
+export type ProjectTaskNavigation = (
+  targetWorkspacePath: string,
+  taskId: string,
+  targetWorkspaceIdentity?: string,
+  targetRemoteSessionId?: string,
+  expectedUnreadAt?: number,
+  options?: { signal?: AbortSignal },
+) => Promise<ProjectTaskNavigationResult>;
+
 /** 项目、时间线共用同一 Host 行集合；回调只负责现有导航，不维护组织状态。 */
 export interface ProjectSidebarProps {
   workspacePath: string;
@@ -92,9 +119,8 @@ export interface ProjectSidebarProps {
     targetWorkspaceIdentity?: string,
     targetRemoteSessionId?: string,
     expectedUnreadAt?: number,
-  ) => void;
+  ) => void | Promise<void>;
   onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string) => void;
-  onOpenCodeViewer?: (source: CodeViewerSource) => void;
   onOpenBrowserUrl?: (url: string) => void;
   fileTreeOpenRequest?: SidebarFileTreeOpenRequest | null;
   onCreateTask: (request?: CreateTaskRequest) => void;
@@ -145,6 +171,8 @@ export interface ProjectSidebarProps {
   onOpenPluginStore?: () => void;
   automationsActive?: boolean;
   pluginStoreActive?: boolean;
+  /** 「插件市场」之后的扩展导航条目（docs/plugins/extension-host.md §16.4）；Shell 提供打开入口。 */
+  navPrimarySlot?: import("@/extension-slots/contract.js").NavPrimarySlotHost;
   onFileTreeOpenChange?: (open: boolean) => void;
   onWebRemoteTaskOpen?: (options: { crossWorkspace: boolean }) => void;
   onWebRemoteTaskSwitchingChange?: (switching: boolean) => void;

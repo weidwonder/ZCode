@@ -15,6 +15,7 @@ import {
   PlatformChannels,
   remoteTargetSchema,
   rendererTelemetryEventPayloadSchema,
+  telemetryRendererContextSchema,
   type ArmsRumEnv,
   type BindRemoteWorkspaceSessionContextIpcResult,
   type RemoteTarget,
@@ -22,7 +23,7 @@ import {
   type BindRemoteWorkspaceSessionContextResult,
   type TelemetryEventPayload,
 } from "@zcode/shared";
-import { dispatchTaskNotification } from "./desktopNotifications.js";
+import { dispatchExtensionNotification, dispatchTaskNotification } from "./desktopNotifications.js";
 import {
   clearOAuthRoutesForWindow,
   deliverPendingDeepLink,
@@ -43,6 +44,8 @@ import {
   type WebRemoteControlIpcManager,
 } from "./desktopWebRemoteControlIpc.js";
 import { openFileUrlInDefaultApp, openPathInDefaultApp } from "./desktopMainIpcHelpers.js";
+import type { ConfirmExecutableFileOpen } from "@desktop/main/file-open-apps/index.js";
+import { getStabilityLifecycleScene } from "@desktop/main/desktopStabilityTelemetry.js";
 
 function isPublicRemoteReasonCode(code: string | undefined): code is string {
   // Bug 原因：前缀 OR 形成第二份公开码真源，任何内部 source-server-* 字符串都会穿透
@@ -64,6 +67,23 @@ function toBindIpcFailure(error: unknown): BindRemoteWorkspaceSessionContextIpcR
     error: normalized.message,
     ...(reasonCode ? { reasonCode } : {}),
     ...(retryable !== undefined ? { retryable } : {}),
+  };
+}
+
+/**
+ * Bug 原因：Error 的 message/stack 不可枚举，直接交给 logger 会序列化成 `{}`，现场日志只剩
+ * "detect failed: {}"，看不到 wsl.exe / docker 的退出码与输出。展开成普通对象再记录。
+ */
+function describeDiscoveryError(error: unknown): Record<string, unknown> {
+  const normalized = normalizeUnknownError(error);
+  const exitCode =
+    error && typeof error === "object" && "exitCode" in error ? error.exitCode : undefined;
+  return {
+    name: error instanceof Error ? error.name : undefined,
+    message: normalized.message,
+    code: normalized.code,
+    exitCode,
+    stack: error instanceof Error ? error.stack : undefined,
   };
 }
 
@@ -180,6 +200,8 @@ export function registerRemoteIpcHandlers(options: {
     warn: (...args: unknown[]) => void;
     error: (...args: unknown[]) => void;
   };
+  /** 系统默认打开可执行类文件前的用户确认（见 file-open-apps/executableOpenGuard）。 */
+  confirmExecutableFileOpen: ConfirmExecutableFileOpen;
   appTelemetryRuntime: {
     onRendererReady(payload: { hasPendingOAuthCallback: boolean; rendererId: number }): void;
     syncRendererContext(payload: { rendererId: number; context: unknown }): void;
@@ -338,7 +360,7 @@ export function registerRemoteIpcHandlers(options: {
       return;
     }
     if (new URL(url).protocol === "file:") {
-      void openFileUrlInDefaultApp(url, options.logger);
+      void openFileUrlInDefaultApp(url, options.logger, options.confirmExecutableFileOpen);
       return;
     }
     const sender = event.sender;
@@ -369,7 +391,7 @@ export function registerRemoteIpcHandlers(options: {
   });
 
   ipcMain.handle(PlatformChannels.OpenExternalFile, async (_event, rawPath: string) =>
-    openPathInDefaultApp(rawPath, options.logger),
+    openPathInDefaultApp(rawPath, options.logger, options.confirmExecutableFileOpen),
   );
 
   ipcMain.on(PlatformChannels.RendererReady, (event) => {
@@ -380,10 +402,12 @@ export function registerRemoteIpcHandlers(options: {
     });
   });
 
-  ipcMain.on(PlatformChannels.SyncTelemetryContext, (event, context) => {
+  ipcMain.on(PlatformChannels.SyncTelemetryContext, (event, context: unknown) => {
+    const result = telemetryRendererContextSchema.safeParse(context);
+    if (!result.success) return;
     options.appTelemetryRuntime.syncRendererContext({
       rendererId: event.sender.id,
-      context,
+      context: result.data,
     });
   });
 
@@ -407,6 +431,18 @@ export function registerRemoteIpcHandlers(options: {
         "[report-arms-custom-event] invalid payload:",
         formatZodError(result.error),
       );
+      return;
+    }
+
+    // 正常退出清理会取消在途握手；只在 Main 已确认 app_quit 后排除这条曝光，避免吞掉运行期故障。
+    if (
+      options.armsCustomContext.platform === "win32" &&
+      getStabilityLifecycleScene() === "app_quit" &&
+      result.data.name === "chat_error_banner" &&
+      result.data.group === "ui_error" &&
+      result.data.properties?.surface === "session_subscription_error" &&
+      result.data.properties.error_message === "Windows runtime start was cancelled"
+    ) {
       return;
     }
 
@@ -443,6 +479,9 @@ export function registerRemoteIpcHandlers(options: {
   });
   ipcMain.handle(PlatformChannels.ShowTaskNotification, (event, payload: unknown) =>
     dispatchTaskNotification({ event, payload, logger: options.logger }),
+  );
+  ipcMain.handle(PlatformChannels.ShowExtensionNotification, (event, payload: unknown) =>
+    dispatchExtensionNotification({ event, payload, logger: options.logger }),
   );
 
   app.on("browser-window-created", (_, win) => {
@@ -694,7 +733,7 @@ export function registerRemoteIpcHandlers(options: {
     try {
       return await options.isDockerDaemonAvailable();
     } catch (error) {
-      options.logger.warn("[is-docker-available] detect failed:", error);
+      options.logger.warn("[is-docker-available] detect failed:", describeDiscoveryError(error));
       return false;
     }
   });
@@ -703,7 +742,7 @@ export function registerRemoteIpcHandlers(options: {
     try {
       return await options.listAvailableWSLDistros();
     } catch (error) {
-      options.logger.warn("[list-wsl-distros] detect failed:", error);
+      options.logger.warn("[list-wsl-distros] detect failed:", describeDiscoveryError(error));
       return [];
     }
   });
@@ -712,7 +751,7 @@ export function registerRemoteIpcHandlers(options: {
     try {
       return await options.listAvailableDockerContainers();
     } catch (error) {
-      options.logger.warn("[list-docker-containers] detect failed:", error);
+      options.logger.warn("[list-docker-containers] detect failed:", describeDiscoveryError(error));
       return [];
     }
   });

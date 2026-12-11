@@ -2,7 +2,9 @@ import { SidebarTooltipProvider } from "@/ControlHintTooltip.js";
 export { readProjectSidebarView } from "@/project-sidebar/view-preference.js";
 import { SortableProjects } from "@/project-sidebar/SortableProjects.js";
 export { ArchiveManagement } from "@/project-sidebar/ArchiveManagement.js";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+export { useWebRemoteControlRendererActions } from "@/project-sidebar/useWebRemoteControlRendererActions.js";
+export { ProjectManagement } from "@/project-sidebar/ProjectManagement.js";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ScrollFadeViewport } from "@/components/ui/scroll-fade-viewport.js";
 import { TID_SIDEBAR } from "@zcode/shared/test-ids";
 import { remoteHostIdFromWorkspaceIdentity } from "@/project-sidebar/contract.js";
@@ -12,6 +14,7 @@ import type {
   Locale,
   Theme,
   RemoteProjectHost,
+  TaskRevealTarget,
 } from "@/project-sidebar/contract.js";
 import { useProjectPinIntent } from "@/project-sidebar/useProjectPinIntent.js";
 import { ProjectTaskListContext } from "@/project-sidebar/ProjectTaskListContext.js";
@@ -23,9 +26,12 @@ import { useProjectDirectory } from "@/project-sidebar/ProjectDirectoryProvider.
 export {
   ProjectDirectoryProvider,
   useOptionalProjectDirectory,
+  useOptionalProjectDirectoryActions,
+  useOptionalProjectSelectionDirectory,
 } from "@/project-sidebar/ProjectDirectoryProvider.js";
 export { ProjectComposerMenu } from "@/project-sidebar/ProjectComposerMenu.js";
 import { useProjectTaskNavigation } from "@/project-sidebar/useProjectTaskNavigation.js";
+import { useAppControlNavigation } from "@/project-sidebar/useAppControlNavigation.js";
 import { useProjectFileTree } from "@/project-sidebar/useProjectFileTree.js";
 import {
   selectProjectRows,
@@ -36,6 +42,7 @@ import {
 } from "@/project-sidebar/view.js";
 import { TaskGroupedView } from "@/project-sidebar/TaskGroupedView.js";
 import { taskGroupKey } from "@/project-sidebar/grouped-view.js";
+import { matchesRevealTask, useRevealTaskInViewport } from "@/project-sidebar/task-reveal.js";
 import { ProjectTaskRows } from "@/project-sidebar/ProjectTaskRows.js";
 import {
   ProjectSidebarNode,
@@ -56,6 +63,7 @@ import { useZCodeSessionStore } from "@/store/zcodeSessionStore.js";
 import { useZCodeStore } from "@/store/StoreProvider.js";
 import { useCodingPlanUpgradeDialog } from "@/settings/CodingPlanUpgradeDialogProvider.js";
 export { attachRemoteProjectWorkspace } from "@/project-sidebar/remote-navigation.js";
+export { useRemoteWorkspaceConnectionGate } from "@/project-sidebar/useRemoteWorkspaceConnectionGate.js";
 export { resolveEntryProject } from "@/project-sidebar/view.js";
 export type {
   SidebarFileTreeOpenRequest,
@@ -66,27 +74,112 @@ export type {
 export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebarProps) {
   const {
     tree: authoritativeTree,
+    factTree,
     directory,
     service,
     remoteService,
     availability,
+    hostReadErrors,
     refresh,
     error,
     loading,
     preferences,
     groups,
     deviceNames,
+    revealRequest,
+    finishReveal,
   } = useProjectDirectory();
   const { tree, pin } = useProjectPinIntent(authoritativeTree);
-  const remoteSync = useProjectRemoteSync(props, directory);
-  const diagnostics = useProjectConnectionDiagnostics(directory, props);
-  const onSelectTask = useProjectTaskNavigation(props, tree, remoteService);
+  const remoteSync = useProjectRemoteSync(directory);
+  const diagnostics = useProjectConnectionDiagnostics(directory, props, hostReadErrors);
+  const navigateToTask = useProjectTaskNavigation(props, tree, remoteService);
+  useAppControlNavigation(props, tree, navigateToTask);
+  const onSelectTask = useCallback<ProjectSidebarProps["onSelectTask"]>(
+    (...args) => {
+      void navigateToTask(...args);
+    },
+    [navigateToTask],
+  );
   const { intl, localePreference, setLocalePreference } = useZCodeIntl();
   const tabStore = useTabStoreApi();
   const setTheme = useZCodeStore((state) => state.setTheme);
   const { openCodingPlanUpgrade } = useCodingPlanUpgradeDialog();
   const { view, setView } = preferences;
+  const sidebarRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeTask = useZCodeSessionStore((state) =>
+    revealRequest
+      ? state.workspaces[props.workspaceIdentity?.trim() || props.workspacePath]?.activeTaskId
+      : null,
+  );
+  const revealRow =
+    revealRequest &&
+    revealRequest.view === view &&
+    view !== "unread" &&
+    activeTask &&
+    matchesRevealTask(
+      {
+        taskId: activeTask,
+        workspacePath: props.workspacePath,
+        workspaceIdentity: props.workspaceIdentity,
+      },
+      revealRequest.target,
+    )
+      ? (factTree.tasks.find(
+          (task) => !task.archived && matchesRevealTask(task, revealRequest.target),
+        ) ?? null)
+      : null;
+  const targetAddress = revealRow ? revealRequest?.target : undefined;
+  const targetHost = revealRow?.hostId;
+  const targetProject = revealRow?.projectId;
+  const targetPinned = revealRow?.pinned;
+  // 首发期间活动与标题会刷新行对象；只广播本次定位实际需要的稳定字段。
+  const revealTarget = useMemo<TaskRevealTarget | null>(
+    () =>
+      targetAddress &&
+      targetHost !== undefined &&
+      targetProject !== undefined &&
+      targetPinned !== undefined
+        ? { ...targetAddress, hostId: targetHost, projectId: targetProject, pinned: targetPinned }
+        : null,
+    [targetAddress, targetHost, targetProject, targetPinned],
+  );
+  const revealProject =
+    view === "projects" && revealTarget && !revealTarget.pinned && revealTarget.projectId
+      ? authoritativeTree.projects.find(
+          (project) =>
+            !project.deleted &&
+            project.id === revealTarget.projectId &&
+            project.hostId === revealTarget.hostId,
+        )
+      : undefined;
+  const completeReveal = useCallback(() => {
+    if (revealRequest) finishReveal(revealRequest);
+  }, [revealRequest, finishReveal]);
+  useLayoutEffect(() => {
+    if (!revealRequest) return;
+    if (
+      !revealTarget ||
+      (view === "projects" &&
+        revealTarget.projectId &&
+        !revealTarget.pinned &&
+        (!revealProject || availability.get(projectKey(revealProject))?.online === false))
+    ) {
+      completeReveal();
+      return;
+    }
+    if (revealProject && !preferences.isExpanded(revealProject))
+      preferences.setExpanded(revealProject, true);
+  }, [revealRequest, revealTarget, revealProject, availability, preferences, view, completeReveal]);
+  // 分组接纳独立于首发屏障；等真实分组投影出现，不先滚到临时顶层行。
+  const groupReady =
+    view !== "grouped" ||
+    !revealTarget ||
+    revealTarget.pinned ||
+    !revealRequest?.expectedGroupId ||
+    groups.parents.get(taskGroupKey(revealTarget)) === revealRequest.expectedGroupId;
+  const reveal = groupReady ? revealTarget : null;
+  useRevealTaskInViewport(sidebarRef, scrollRef, reveal, Boolean(revealRequest), completeReveal);
   const [groupedToolbar, setGroupedToolbar] = useState<HTMLDivElement | null>(null);
   const [groupedSticky, setGroupedSticky] = useState<HTMLDivElement | null>(null);
   const [editor, setEditor] = useState<{ project: VirtualProject | null } | null>(null);
@@ -112,6 +205,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
       : null;
   const taskPresentation = useMemo(
     () => ({
+      revealTask: reveal,
       isWebRemoteControl: props.isWebRemoteControl,
       activeWorkspaceKey: props.workspaceIdentity?.trim() || props.workspacePath,
       mobileActiveTaskKey,
@@ -119,6 +213,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
       onOpenTaskFiles: openTaskFiles,
     }),
     [
+      reveal,
       props.isWebRemoteControl,
       props.workspacePath,
       props.workspaceIdentity,
@@ -217,7 +312,11 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
   return (
     <ProjectTaskListContext.Provider value={taskPresentation}>
       <SidebarTooltipProvider>
-        <aside data-testid={TID_SIDEBAR} className="flex h-full min-h-0 flex-col overflow-hidden">
+        <aside
+          ref={sidebarRef}
+          data-testid={TID_SIDEBAR}
+          className="flex h-full min-h-0 flex-col overflow-hidden"
+        >
           <div
             className={`h-12 shrink-0 [app-region:drag] ${props.isWebRemoteControl ? "max-md:hidden" : ""}`}
           />
@@ -228,7 +327,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
               className="absolute inset-0 flex min-h-0 flex-col"
             >
               {/* 原因：顶层新建显式传 null 会抹掉当前项目；省略归属，让 Root 与快捷键共用继承路径。 */}
-              <ProjectSidebarNavigation props={props} onCreate={() => props.onCreateTask()} />
+              <ProjectSidebarNavigation props={props} onCreate={props.onCreateTask} />
               <div
                 data-testid="sidebar-task-list-region"
                 className="flex min-h-0 flex-1 flex-col border-t border-border/50 pt-3 [anchor-name:--sidebar-task-list-divider]"
@@ -303,9 +402,11 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
                         </>
                       ) : (
                         <ProjectTaskRows
-                          key="timeline"
-                          kind="timeline"
-                          tasks={selectProjectRows(tree, { kind: view })}
+                          key={view}
+                          kind={view}
+                          tasks={selectProjectRows(view === "unread" ? authoritativeTree : tree, {
+                            kind: view,
+                          })}
                           onSelect={onSelectTask}
                           refresh={refresh}
                         />
@@ -397,3 +498,5 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
 });
 
 export { ComposerSubmissionPendingContext } from "@/project-sidebar/ComposerSubmissionPendingContext.js";
+
+export { ProjectFolderIcon } from "./ProjectFolderIcon.js";

@@ -4,7 +4,7 @@
 
 Markdown Preview（文件 `.md` / `.markdown` 或直接传入的 Markdown 文本）的预览正文支持鼠标、键盘和触控选区。非空合法选区展示「添加到当前任务」，点击后把选中文字加入当前主任务的待发送引用，保留草稿、不自动发送。同时提供「在辅助对话中提问」，源码视图继续使用现有代码交互。
 
-当前主任务尚未创建 session 时，引用进入该工作区 draft scope。引用复用对话引用 chip、删除、原子限额与发送序列化：单条最多 8,000 字符、最多 8 条、总计 16,000 字符；重复来源和文字不重复添加。Markdown 来源明确记录文件路径或文本预览身份，不伪造消息 row/session；发送复用 userselect 块：文件选段包含 path/text，无路径文本与对话选段仅含 text。
+当前主任务尚未创建 session 时，引用进入该工作区 draft scope。引用复用对话引用 chip、删除、原子限额与发送序列化：单条最多 8,000 字符、总计 16,000 字符，条数不设上限；重复来源和文字不重复添加。Markdown 来源明确记录文件路径或文本预览身份，不伪造消息 row/session；发送复用 userselect 块：文件选段包含 path/text，无路径文本与对话选段仅含 text。
 
 选区两个端点必须都在同一预览正文内，拒绝空白、按钮/输入控件及跨预览选区。正文跨段落、表格有效。滚动、Escape、折叠选区、切换文件、正文更新、任务/工作区切换或隐藏预览后关闭浮层。浮层不得溢出窄屏，沿用主题 token 和中英文文案。
 
@@ -96,6 +96,6 @@ MPS09 发送证据加强：E2E 从真实 provider 请求的 user 文本提取 us
 
 ### 正式用例转正（2026-09-04）
 
-用户确认转正后，已通过 promote dry run/apply 与覆盖率准入审计，正式路径为 `packages/desktop/test/e2e/conversation-session/conversation-session-markdown-preview-selection.test.ts`。独立 common + case-local 回放通过（`desktop-e2e-20260904042625480-p37746-25eba58058f16338`），默认回放通过（`desktop-e2e-20260904042658298-p39023-d345d8e8f357eb39`）。fixture check、E2E typecheck、typecheck、lint 通过，lint 为既有 40 条 warning。
+用户确认转正后，已通过 promote dry run/apply 与覆盖率准入审计，正式路径为 `packages/desktop/test/e2e/conversation-session/presentation/conversation-session-markdown-preview-selection.test.ts`。独立 common + case-local 回放通过（`desktop-e2e-20260904042625480-p37746-25eba58058f16338`），默认回放通过（`desktop-e2e-20260904042658298-p39023-d345d8e8f357eb39`）。fixture check、E2E typecheck、typecheck、lint 通过，lint 为既有 40 条 warning。
 
 准入审计发现既有 assistant-preview-cards 与 hooks-lifecycle 的 manifest 顺序/说明和 provider fixture 不一致，已按 provider fixture 机械同步，未改响应或测试行为。按用户要求不加入 Docker 验证集，未执行 Docker 准入；此前 pending 记录为历史状态，以本节为准。

@@ -15,8 +15,18 @@ ZCode is an AI coding workspace with desktop, browser, and terminal interfaces. 
 
 ## Updates
 
-- **2026-10-19**: Updated to ZCode v3.16.2.
-- **2026-10-16**: Updated to ZCode v3.16.1.
+- **2026-12-07**: Updated to ZCode v4.2.0.
+- 2026-12-07: Updated to ZCode v4.1.2.
+- 2026-11-23: Updated to ZCode v4.0.0.
+- 2026-11-12: Updated to ZCode v3.18.2.
+- 2026-11-12: Updated to ZCode v3.18.1.
+- 2026-11-11: Updated to ZCode v3.18.0.
+- 2026-11-03: Updated to ZCode v3.17.2.
+- 2026-10-30: Updated to ZCode v3.17.1.
+- 2026-10-29: Updated to ZCode v3.17.0.
+- 2026-10-19: Updated to ZCode v3.16.2.
+- 2026-10-16: Updated to ZCode v3.16.1.
+- 2026-10-16: Updated to ZCode v3.15.4.
 - 2026-10-10: Updated to ZCode v3.15.1.
 - 2026-9-23: Updated to ZCode v3.14.3.
 

@@ -155,6 +155,7 @@ packages/services/src/git/
 
 - `status --porcelain=v2` 保证格式稳定，不受系统语言影响
 - staged / unstaged 的行数统计统一在 repo 层完成
+- 自动状态与只读查询统一经 `GitCommandProvider` 禁用 `core.fsmonitor`、external diff / `textconv` 与全作用域 `filter.<driver>.{clean,smudge,process,required}`，避免仓库或本机 Git 配置借自动查询执行脚本；用户显式写操作（如 `stage` / `commit` / `restore` / `push`）保留正常 filter 语义，细则见 [Git 子进程安全调用约定](./architecture.md#git-子进程安全调用约定)
 - 上层不需要再猜测某个文件到底属于 staged、unstaged、untracked 还是 conflicted
 
 ### 3. workspace 子目录过滤

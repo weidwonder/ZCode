@@ -301,16 +301,99 @@ title sidecar, or a memory agent all pass the gate without knowing it exists. Th
 answers "who is calling", which the runtime knows when it builds the handle; the call site
 answers only "why".
 
+When one runtime's handle is wrapped by another runtime's layer, the **outer** layer wins,
+that is the runtime that actually makes the call: a subagent that inherits its parent's model
+reuses the parent's handle (`createInheritedSubagentModelFactory`), and the parent's layer,
+being nearer the adapter, used to override the subagent's, so the subagent's requests carried
+the parent's port, retry budget and session type (`main`, which also reached the provider as
+the session-type header). An inner runtime layer now passes through when an outer one has
+already applied; a runtime layer still overrides the call site. The "already applied" marker
+travels inside the invocation context itself, because an inner layer can be reached late: the
+off-peak wrapper's `streamText` is an async generator that calls the handle inside it only on
+the first `next()`, after it has waited for a ticket, and only the invocation context is carried
+across that boundary (`runWithModelInvocationContext` re-enters it for every `next()`).
+
 | Runtime | Port | Effect |
 |---|---|---|
 | a workflow subagent (`taskType` `workflow_child` or `nested_workflow_child`) | the driver's per-subagent wrapper over the run's seat gate and the governor | takes a seat when the run's own bound was lowered under it ("Retuning a live run"), then queues at the governor's gate; feeds signals |
-| the main agent, and its tools and sidecars | the governor's **observer** | never queues, never waits for cooldown; counts in flight and feeds signals |
+| the main agent, and its tools and sidecars | the governor's **observer** | never queues; a first attempt never waits for cooldown, a retry waits for `max(its own backoff, the key's remaining cooldown)`; counts in flight and feeds signals |
+| a subagent of the main agent (`taskType` `subagent_child`, the `Agent` tool), and its tools and sidecars | the governor's **session subagent pool**, one per parent session | queues at the governor's gate and waits for cooldown like a workflow run; feeds signals |
 | a subagent of the legacy `Workflow` tool | none | ungoverned: no gate, no signals |
 | a snippet evaluation (`EvalWorkflowSnippet`) | none | its driver has no ask path |
 
 The main agent is an observer because its turn must never block behind workflow traffic,
 and it still feeds the controller because the provider sees its requests too: a 429 on the
 user's own conversation lowers the workflow cap.
+
+Its **retries** do look at the cooldown. The first attempt of a request is sent at once, as
+before; when an attempt fails and the runner schedules a retry, it asks the port how much
+cooldown is left on the request's key (`retryCooldownMs`, implemented by the observer only) and
+sleeps for `max(its own backoff, that remainder)`, the remainder capped at five minutes, the
+same cap the runner puts on a Retry-After. When the remainder is what lengthened the wait, and
+the adapter's retry options have jitter on, the runner adds the same forward jitter it adds to a
+Retry-After — up to 20%, at most five seconds, never earlier than the cooldown, the whole wait
+still within five minutes — because every request following one cooldown would otherwise wake
+in the same millisecond and be refused together. The one retry of an empty completion (a
+response with no text, tool call or usage) follows the same rule. Its ticket is released before
+the sleep like every other retry's, but its status events are still not forwarded to the
+ticket, so the governor settles it as `ended`, exactly as before: an empty completion is not a
+concurrency signal, and reading it as `failedTransient` would reset the success streak and slow
+the cap's growth. The wait is an ordinary backoff: it publishes
+`model_retry_scheduled` with the full `delayMs`, so the UI shows the retry as waiting, holds no
+ticket, and a user stop aborts it at once. Off-peak queue waits (`offpeak_queued`) keep their
+own server-driven delay. The reason is the retry budget: in production, 94% of the request
+chains that used all ten retries and failed the turn on 3.17.x were main-loop requests
+(2026-11-05, about 17.5 per 10,000 parent sessions), and a retry sent while the key is
+cooling down is all but certain to be refused again, spending a retry for nothing.
+
+Two sources set the remainder:
+
+- **Retry-After.** The controller's `cooldownUntil`, set by any request on the key that
+  carried one ("Cooldown and idle reset").
+- **An estimate when there is none.** A `rate_limited` retry without a Retry-After records
+  `now + delayMs` of that retry, the backoff its own request computed, as the bucket's
+  `estimatedCooldownUntil` (the later one wins, capped at five minutes). A retry that is only
+  following the cooldown already on the bucket — its `delayMs` within that cooldown plus one
+  jitter band plus a second of slack — records nothing: its delay is the cooldown read back
+  with jitter added, not new evidence, and recording it would push the cooldown later every time
+  someone followed it. The cost is that a genuine backoff ending less than that band after the
+  existing cooldown is not recorded either. Production 1302s carry
+  a Retry-After only some of the time, and without one `cooldownUntil` is never set. The
+  estimate lives in the governor's bucket, not in the controller: the gate, the cooldown wake
+  for queued requests and the cap arithmetic never read it, so subagents and workflow runs are
+  admitted exactly as before. Only the observer's `retryCooldownMs` reads it.
+
+A retry's own backoff already covers the cooldown its own refusal set, so the rule changes
+the wait only when another request on the same key — another session in the process, a
+subagent, a workflow run, a tool-side request — has pushed the cooldown further out than this
+request's backoff. That is the case it is for: a main turn retrying on a 2-second backoff while
+a subagent next to it was told to wait 40.
+
+A subagent of the main agent is **not** an observer. It used to inherit the observer from its
+parent, and a turn that fans out ten `Agent` calls then sent ten request streams that neither
+queued nor honoured a Retry-After, each retrying on its own backoff: in production the
+subagents were the largest source of rate-limit refusals (2026-10-20: 46% of the sampled
+1302s, against 21% for main-agent turns), and they kept refusing the workflow runs and the
+user's own turn too. The main-agent rule protects the user's turn, which a subagent is not:
+it is delegated work, the same kind of work a workflow subagent does, so it takes the same
+gate. The governor exposes one admission per parent session, `sessionSubagents(parentSessionId)`:
+
+- Its run identity is `\0subagents:<parentSessionId>`, so all the subagents of a session share
+  **one** queue and take one turn in the round robin (below) next to each workflow run. A turn
+  that fans out ten subagents gets one share of a saturated bucket, not ten.
+- It neither registers a bound nor subscribes; it does not join a bucket's `runs`, so it never
+  lifts the growth limit and leaves nothing behind when the session goes away.
+- `tryAcquire` is the fast path, so a queued subagent request publishes `model_request_queued`
+  and `model_request_admitted` like a workflow subagent's, and a tool deadline pauses for the wait.
+  The `Agent` tool itself has no deadline, so a long cooldown cannot time a subagent out.
+- A user cancel aborts the request signal, which takes the waiter out of the queue.
+- The parent's foreground `Agent` call holds no ticket while it waits for its subagents (tool
+  execution holds no ticket), so the parent waiting on a queued subagent cannot deadlock.
+
+The runtime binds it at spawn time: `AgentRuntimeDeps.subagentModelRequestAdmission` is a
+factory the core calls with its current session id when it builds a subagent runtime; an
+assembly without it leaves the subagent on the parent's port, as before. Subagents cannot
+spawn subagents, so the pool has no nesting.
 
 ### One attempt, start to end
 
@@ -452,7 +535,10 @@ instead.
 
 A throttle with a Retry-After sets `cooldownUntil` to the later of its current value and
 `now + retryAfterMs`. Cooldown gates **new admissions only**; requests already in flight are
-untouched, and a retry that wakes during cooldown simply waits at the gate.
+untouched, and a retry that wakes during cooldown simply waits at the gate. The observer does
+not wait at the gate; its retries read the remaining cooldown before they sleep instead, and,
+for them alone, the governor also keeps an estimated cooldown when a 1302 carried no
+Retry-After ("Where the port is bound").
 
 If a key has seen no admission for five minutes and nothing is in flight, the next signal of
 any kind first resets the bucket: cap back to `initial` (D), streak, cooldown, `lastGood` and
@@ -560,7 +646,7 @@ The ticket maps the attempt's status events onto controller signals, and settles
 |---|---|
 | `model_request_started` | nothing (already counted at admission) |
 | `model_request_completed` | `succeeded(epoch)` |
-| `model_retry_scheduled`, reason `rate_limited`, `provider_overloaded`, `offpeak_queued` | `throttled(epoch, reason, retryAfterMs)` |
+| `model_retry_scheduled`, reason `rate_limited`, `provider_overloaded`, `offpeak_queued` | `throttled(epoch, reason, retryAfterMs)`; a `rate_limited` one with no `retryAfterMs` also records the bucket's estimated cooldown from its `delayMs`, which only the observer's retries read |
 | `model_retry_scheduled`, reason `reasoning_signature_repair` or `auth_refresh` | `ended` (not a provider failure; the streak survives) |
 | `model_retry_scheduled`, any other reason | `failedTransient` |
 | `model_request_failed`, `retryable: true` | nothing; the retry-scheduled event that follows is the signal |
@@ -610,9 +696,12 @@ and the "may we try again after this failure" gate, and nothing else:
 
 The backoff curve is the runner's: 2 s doubling to a 60 s ceiling, multiplied by a jitter in
 [0.5, 1]. A Retry-After header replaces the computed delay when it is at most five minutes,
-or shorter than the exponential delay would have been. After the ceiling the runner probes
+or shorter than the exponential delay would have been; the runner then adds a small jitter on
+top, never below the header (see `docs/bigmodel-business-error-retry.md` "Retry-After
+Header"). After the ceiling the runner probes
 forever; the only exits are success, user cancel, which interrupts the sleep and the gate
-wait alike, and the policy table below.
+wait alike, and the policy table below (which includes a cap on consecutive unknown provider
+codes).
 
 Status events carry `maxAttempts: 0` to mean unbounded, since `Infinity` does not
 serialize; consumers that render "attempt n of N" special-case zero.
@@ -637,10 +726,27 @@ failure the runner declines is one the driver will stop on.
 | error code `model_not_found` | `stop`, kind `model_unavailable` |
 | reason `context_exceeded` | `context_exceeded` |
 | reason `invalid_request`, unless the code is `invalid_model_response` | `stop`, kind `invalid_request` |
-| anything else: rate limits, overload, 5xx, timeouts, network and TLS errors, unknown provider codes, a response the adapter could not parse | `retry` |
+| reason `unknown` with a provider code (a code the classifier does not know, such as `1113`), the 10th time in a row within one request | `stop`, kind `other` |
+| anything else: rate limits, overload, 5xx, timeouts, network and TLS errors, an unknown provider code fewer than 10 times in a row, a response the adapter could not parse | `retry` |
 
 Under `unbounded`, `retry` means retry; `stop` and `context_exceeded` mean the attempt loop
-ends and the turn rejects. Under `default` the classifier's flag is consulted exactly as
+ends and the turn rejects.
+
+The cap on unknown provider codes (`WORKFLOW_UNRECOGNIZED_CODE_MAX_CONSECUTIVE`, 10)
+exists because such a code can be deterministic. On 2026-10-16 the server returned `1113`
+to a set of accounts on every request; the classifier did not know the code, so workflow
+runs retried it forever and only the stall notice said anything. An unknown code may also be
+transient, so the first one does not stop the run. The count is consecutive, not the
+attempt number: the runner keeps a streak per request (`nextUnrecognizedCodeStreak`), adds
+one for each failure that is an unknown provider code, and resets it to zero on any other
+failure. Nine network errors followed by one unknown code is a streak of one and retries;
+unknown codes alternating with network errors never stop the run; ten unknown codes in a row
+stop it, after about six minutes of backoff when nothing else interrupts them. Both paths
+that see a failure count it, the catch around the request and the in-stream error chunk.
+The runner passes the streak to the table, and the adapter error carries it as
+`unrecognizedCodeStreak`, so the driver reads the same input and reaches the same stop.
+The run stops as `stopped(provider)` with kind `other` and can be
+resumed once the cause is fixed. Under `default` the classifier's flag is consulted exactly as
 before, so main-conversation behaviour is untouched. The quota check comes before the
 reason check on purpose: code `1005` classifies as `invalid_request`, and a stopped run
 that reads "quota" is the one the user can act on.
@@ -834,14 +940,14 @@ carries it.
 |---|---|
 | `dynamic-workflow/tests/engine/concurrency.test.ts` | the constants; current-epoch throttle cuts by 0.75 to the floor and turns the epoch; a cut clears `lastGood` and records `lastBad`; old-epoch throttles move nothing, emit nothing, still reset the streak; thirteen epoch-0 refusals cut once; Retry-After cooldown, including from old epochs; K current-epoch successes prove `lastGood` with or without waiters; a raise needs waiters and headroom; old-epoch successes do not count; `failedTransient` and `ended`; idle reset after five minutes with nothing in flight, back to `initial`; growth stops at `growthLimit`, a raised limit is climbed step by step, a lowered one pulls the cap down (`limit_lowered`) and turns the epoch; `seed` jumps to the target within the growth limit, clears `lastGood` so the next refusal cuts by the factor, and is refused for a target at or below the cap or within five minutes of any refusal; the 16→12→13 and 13→9→6→4→5→6→5 sequences |
 | `dynamic-workflow/tests/engine/engine-concurrency-observations.test.ts` | the three sink methods each record one event and are ignored after settlement |
-| `bootstrap/tests/workflow-concurrency-governor.test.ts` | buckets per key; first run starts at D; auto-growth stops at 2D; a registered bound above 2D lifts the growth limit only for keys that run used and seeds the cap to it at once, a refusal in the last five minutes suppresses the seed, a default run never seeds, and clearing it pulls a higher cap down with `limit_lowered` fanned out to the runs still engaged; the observer never lifts it; a new run inherits a cap the observer's 429s lowered; idle reset; `tryAdmit` misses while anyone waits; round-robin across runs; the ticket's event mapping and double-count guard; a `stop`-class failure (quota code with a Retry-After) moves neither the cap nor the cooldown, from a run's ticket or the observer's, while a terminal 429 outside the stop set still throttles; `release()` as `ended`; abort dequeues; fan-out only to engaged runs; cooldown wake |
+| `bootstrap/tests/workflow-concurrency-governor.test.ts` | buckets per key; first run starts at D; auto-growth stops at 2D; a registered bound above 2D lifts the growth limit only for keys that run used and seeds the cap to it at once, a refusal in the last five minutes suppresses the seed, a default run never seeds, and clearing it pulls a higher cap down with `limit_lowered` fanned out to the runs still engaged; the observer never lifts it; a new run inherits a cap the observer's 429s lowered; idle reset; `tryAdmit` misses while anyone waits; round-robin across runs; the ticket's event mapping and double-count guard; the observer's `retryCooldownMs`: zero with no bucket or cooldown, counting down a Retry-After cooldown while the observer's first attempts still pass, the estimate a `rate_limited` retry without a Retry-After records (the later one wins, capped at five minutes, never from a Retry-After, `provider_overloaded` or non-throttle retry, and never from a retry that only follows the existing cooldown with jitter added, so followers cannot push it later), and the estimate leaving `cooldownUntil`, the cap trajectory and the gate for workflow runs and the subagent pool untouched, the pool having no `retryCooldownMs`; a `stop`-class failure (quota code with a Retry-After) moves neither the cap nor the cooldown, from a run's ticket or the observer's, while a terminal 429 outside the stop set still throttles; `release()` as `ended`; abort dequeues; fan-out only to engaged runs; cooldown wake |
 | `bootstrap/tests/workflow-driver-concurrency.test.ts` | slot and backoff waits, executing on the first and post-wait `started`, per-ask reset; chain aggregation with parallel tool requests; wait deduplication; the driver-side policy split (stop / `ContextLimit` / redrive); the stall clock's 19-minute silence, 20-minute fire, and re-arm |
 | `dynamic-workflow/tests/engine/engine-retune-concurrency.test.ts`, `dynamic-workflow-runtime/tests/control.test.ts` | the setter: a raise pumps and dispatches within the same slice, a cut leaves live asks alone and stops the next dispatch, an unchanged value and a settled run both answer false and write neither row nor event; one `run-caps-changed` carrying `caps` and `previous`, one `updateRunCaps`; the scheduler reads `host.caps` on every pump, so a bound changed between two pumps is the one the second pump enforces; the harness binds the control to the engine it just built, and a binding never bound answers false |
 | `bootstrap/tests/workflow-seat-gate.test.ts` | the gate alone: park on a turn step over the limit (`tryAcquire` misses → `model_request_queued` → `waiting(slot)`), seat before governor, FIFO unpark on an ask settling and on a raise, one at a time; `activeAsks = working + parked`; limit 1 keeps one subagent working and deadlocks nothing; a tool-side request never parks and a subagent with no live ask never parks; abort dequeues, rejects with the signal's reason and returns the subagent to `working`, its later settlement frees no phantom seat, an already-aborted signal never enters the FIFO, and a settle that beats the abort refuses the waiter without freeing a seat; a settle for an instance never seen started is a strict no-op; a cut inside the `ensureSession` window still parks the late subagent and counts nobody twice; two asks in a row on one subagent join idempotently; a run never lowered is a pure pass-through and the governor sees every call |
 | `bootstrap/tests/workflow-driver-seat-gate.test.ts` | the gate through the real driver: a cut parks later turn steps one by one while a subagent with a tool in flight keeps sending; the engine's `node-settled` frees a seat and unparks the FIFO head, and the event reaches the driver's `emit` hook unchanged; a settle the gate never saw started does nothing; a raise unparks; cancelling a parked ask rejects its seat wait without freeing a seat; a run never lowered never enters the gate |
 | `bootstrap/tests/workflow-run-control.test.ts` | the control handle: unbound answers false and buffers no value; an engine that says "nothing changed" leaves the gate's limit alone; an assembly with no gate still retunes (the scheduler alone); `retuneConcurrency` on an unbound or control-less entry answers `not_live` and writes nothing |
-| `bootstrap/tests/workflow-concurrency-tool-traffic.test.ts` | real governor, real runner, fake provider that refuses above a threshold: six subagents each with a turn and three tool requests; the provider never sees more than the cap; the first 429 lands at D and cuts immediately; queued and admitted arrive in pairs; a Start Plan concurrency code is a retry, not a failure |
-| `adapters/tests/runner-admission.test.ts` | generate and stream runners acquire per attempt, forward events to the ticket, release exactly once on every exit, hold no ticket during backoff, and behave identically with no port; queued/admitted only when the fast path missed |
+| `bootstrap/tests/workflow-concurrency-tool-traffic.test.ts` | real governor, real runner, fake provider that refuses above a threshold: six subagents each with a turn and three tool requests; the provider never sees more than the cap; the first 429 lands at D and cuts immediately; queued and admitted arrive in pairs; a Start Plan concurrency code is a retry, not a failure; the main agent through the real observer: a subagent's 1302 without a Retry-After leaves an estimate, the main agent's first attempt still goes at once and its retry waits out the estimate while the subagent pool's gate stays open, and a main agent refused alone retries on its own backoff exactly; an empty completion's retry also waits out the estimate, and it still settles as `ended`, leaving the success streak and the cap as they were |
+| `adapters/tests/runner-admission.test.ts` | generate and stream runners acquire per attempt, forward events to the ticket, release exactly once on every exit, hold no ticket during backoff, and behave identically with no port; queued/admitted only when the fast path missed; a port's `retryCooldownMs` is read only before a retry, never before the first attempt, and the retry waits `max(backoff, cooldown)` in generate, stream and the SSE error-chunk path, falls back to the backoff when the cooldown has expired or is shorter, caps the cooldown at five minutes, adds forward jitter (≤20%, ≤5 s, total still ≤5 min) only when the cooldown lengthened the wait and jitter is on, publishes the full wait on `model_retry_scheduled`, logs `admissionCooldownMs` and `backoffMs` only when a cooldown applied, and ends at once on abort; the empty-completion retry, in generate and stream, reads the cooldown only before the retry, waits for it, releases its ticket before the sleep — also through a port with no cooldown, whose wait stays the backoff — and forwards no status event to the ticket; `offpeak-retry.test.ts`: an off-peak queue retry never reads the cooldown |
 | `adapters/tests/retry-budget.test.ts`, `workflow-model-failure-policy.test.ts` | the budget relaxes only the two gates; the policy table row by row |
 | `core/tests/runtime-model-admission.test.ts`, `model-request-admission.test.ts`, `model-retry-budget.test.ts` | the factory binds port and budget on every handle; the runtime layer wins over the call site; a subagent runtime inherits the port |
 | `core/tests/tool-deadline.test.ts` | pause on queued, resume on admitted, remaining time conserved, union of overlapping waits, abort while queued, `queuedMs` on the timeout error; the default tool status sink |
@@ -852,7 +958,7 @@ carries it.
 | `core/tests/create-workflow-tool.test.ts`, `create-workflow-permission.test.ts`, `amend-workflow-permission.test.ts`, `get-workflow-run-tool.test.ts` | `resolveInput` floors before the window, leaves a whole-number inline call byte-identical at any size, and carries the value through a saved source; the amend tri-state (a number floored, `null` removing the key, an omitted field inheriting the snapshot's value as is, nothing inherited from a predecessor at D); `GetWorkflowRun` carries `maxConcurrency` and its `<max_concurrency>` tag only when the run has one |
 | `core/tests/amend-workflow-permission.test.ts`, `core/tests/dynamic-workflow-run-settings.test.ts` | the routing, from both callers: only `max_concurrency` on a live run goes in place, with the same run id, no supersede and no window; a script, a `path`, a `subagent_model` or a name beside it, a settled run, a pending run with no engine yet and a host whose port has no `retuneConcurrency` all fall through to the amend they take today; the same value is refused `workflow_retune_unchanged` and the refusal names the bound in force; `not_live` amends a run the owner predicate accepts and refuses the rest (`workflow_run_settled`, `workflow_run_not_retunable`), so nothing a retune failed to apply starts a run nobody approved; `null` reaches the port and comes back as the applied bound; the response text verbatim for both endings, and `retuned` carrying the applied bound, the previous one and `defaultConcurrency` with no `status`, `backgroundTaskId` or display |
 | `packages/ui/test/createWorkflowToolCallBlock.test.ts`, `workflowTurnDigests.test.ts`, `workflowRunSidePane.test.ts`, `packages/shared/test/zcodeProtocol.test.ts` | the retune row: drawn for a successful `AmendWorkflow` whose input is `run_id` + `max_concurrency` alone with no display and no run joined by tool call id, in the settings row's own words, clickable to that run's pane; a request equal to D, and `null`, read as "limit back to the default", a request above D reads as its number, and an unknown D shows the number as typed; the in-flight label stays 「正在调整工作流」; no turn-end digest card for it, and an in-place settings turn is a row without one; the optional `predecessorRunId` and the `run-caps-changed` payload across the protocol schemas |
-| `packages/desktop/test/e2e/automations-workflows-hub.test.ts`, the concurrency chip case | the real app: a running saved workflow at the default has no chip; Configure, one step down and Apply retune it in place and the chip reads 「最大并发数 N」 with the lowered bound; once the run completes the chip and Configure leave together. |
+| `packages/desktop/test/e2e/automations/workflows/automations-workflows-hub.test.ts`, the concurrency chip case | the real app: a running saved workflow at the default has no chip; Configure, one step down and Apply retune it in place and the chip reads 「最大并发数 N」 with the lowered bound; once the run completes the chip and Configure leave together. |
 
 ## Alternatives not taken
 
@@ -875,6 +981,14 @@ carries it.
 - **A configuration key or environment variable for the default parallelism or the constants.**
 - **A process-wide total across provider keys**, or a per-subagent ticket limit.
 - **Reserved slots for the main agent**: it needs none, since it never queues.
+- **Queueing the main agent's retries at the gate.** It would honour the cooldown too, but also
+  the cap, and a retry of the user's own turn would then wait behind workflow traffic — the
+  very thing the observer exists to prevent. The retry reads the cooldown and keeps its own
+  sleep; the cap stays a workflow concern.
+- **Writing the estimate into the controller's `cooldownUntil`.** It would freeze every queued
+  subagent and workflow request behind a guess as if the provider had said so, and change the
+  admission behaviour the rate-limit tuning was accepted on. The estimate stays beside it and
+  only the observer reads it.
 - **Notifying the main agent on throttling**: a wait is not an event the model can act on.
 - **A queue-time bound for tool-side requests**: a long wait still yields a result;
   cancel and cap recovery are the exits.

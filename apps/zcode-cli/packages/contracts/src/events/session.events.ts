@@ -85,6 +85,8 @@ export const SessionEventType = {
   SessionCreated: "session_created",
   SessionResumed: "session_resumed",
   SessionForked: "session_forked",
+  // 受管 worktree 创建结果（docs/git/worktree.md §6.6.4）；投影为 worktreeCreated 时间线标记。
+  WorktreeCreated: "worktree_created",
   SessionCompacted: "session_compacted",
   SessionTitleUpdated: "session_title_updated",
   SessionModeChanged: "session_mode_changed",
@@ -96,6 +98,8 @@ export const SessionEventType = {
   TurnSteerDeliveryChanged: "turn_steer_delivery_changed",
   // sendQueuedNow 原子提升：reservation/promoting/rollback 均进入事件流，投影不本地猜测。
   TurnSteerDispatchChanged: "turn_steer_dispatch_changed",
+  // composer 编辑态冻结排队项：锁只活在 CLI 进程内，投影据此停住自动续跑并隐藏操作。
+  TurnSteerEditLockChanged: "turn_steer_edit_lock_changed",
   TurnSteerDrained: "turn_steer_drained",
   TurnSteerRejected: "turn_steer_rejected",
   TurnSteerDiscarded: "turn_steer_discarded",
@@ -147,6 +151,8 @@ export const SessionEventType = {
   // workflow_completed，script-workflow-runtime.ts）是另一套日志，同名会真的混淆。
   DynamicWorkflowRunProgress: "dynamic_workflow_run_progress",
   PermissionRequested: "permission_requested",
+  PluginInstallRequested: "plugin_install_requested",
+  PluginInstallResolved: "plugin_install_resolved",
   PermissionResolved: "permission_resolved",
   PermissionDenied: "permission_denied",
   // 插件 UI 订阅的 MCP 资源变化。只进 live 投影（v4Gateway.ingest，seq 0），不落盘、不进冷恢复。
@@ -161,6 +167,7 @@ export const SessionEventType = {
   WorkspaceHookReviewSuperseded: "workspace_hook_review_superseded",
   // 软门禁:准入状态变化时发射,pendingCount=0 时投影层清空 snapshot 字段。
   WorkspaceHookAdmissionUpdated: "workspace_hook_admission_updated",
+  WorkspaceMcpAdmissionUpdated: "workspace_mcp_admission_updated",
   HookRunStarted: "hook_run_started",
   HookRunProgress: "hook_run_progress",
   HookRunCompleted: "hook_run_completed",
@@ -173,6 +180,7 @@ export const SessionEventType = {
   MicrocompactBoundary: "microcompact_boundary",
   RewindTriggered: "rewind_triggered",
   CheckpointCreated: "checkpoint_created",
+  WorkspaceFileChangeSummary: "workspace_file_change_summary",
   TargetChanged: "target_changed",
   TargetCompletionVerification: "target_completion_verification",
   SubagentSpawned: "subagent_spawned",
@@ -216,6 +224,14 @@ export interface SessionForkedPayload {
   targetMessageId?: MessageId;
   /** @deprecated Use targetMessageId for message-level forks. */
   forkPoint: number;
+}
+
+/** 与 WorktreeCreationFact 同形；事件层不依赖 session-store 端口类型。 */
+export interface WorktreeCreatedPayload {
+  path: string;
+  sha: string;
+  ref: string | null;
+  output: string;
 }
 
 export interface SessionCompactedPayload {
@@ -329,6 +345,12 @@ export interface WorkflowBlockedMeta {
   sinceMs: number;
 }
 
+/** 后台 Agent 的终态；产品状态读它，不解析通知文本。error 只在 failed 时出现，与 summary 里的原因相同。 */
+export interface SubagentResultMeta {
+  status: "completed" | "failed" | "killed";
+  error?: string;
+}
+
 /** 独立后台结果轮的展示元信息；批量轮可复用代表任务身份并合成 title，不从通知文本反向解析。 */
 export interface BackgroundResultOriginMeta {
   /** `workflow` 是 dynamic-workflow run（workId ≡ runId），复用整条后台通知管线。 */
@@ -339,6 +361,24 @@ export interface BackgroundResultOriginMeta {
   workflowNotification?: WorkflowNotificationMeta;
   /** 空闲提醒的载荷；与 workflowNotification 至多在场一个。 */
   workflowBlocked?: WorkflowBlockedMeta;
+  /** 只在 backgroundSource === "subagent" 的单条通知轮上在场；合并轮不带。 */
+  subagentResult?: SubagentResultMeta;
+  /**
+   * 后台 Agent 无进展提醒（不是结果）。App 的 schema 会剥掉它，界面按普通后台结果轮显示标题；
+   * CLI 用它把提醒排除在「消费了后台 Agent 结果」的埋点之外。
+   */
+  subagentStall?: {
+    noProgressForMs: number;
+    /** 生成提醒时 Agent 的最后进展时间；出队时已有新进展就丢弃（内容已不成立）。 */
+    lastProgressAt?: number;
+    /** 生成提醒时的执行；同一 agentId 经 SendMessage 恢复成新执行后，旧提醒丢弃。 */
+    executionId?: string;
+  };
+  /**
+   * 后台 Agent 进入 parked 时发的中间通知（不是这次运行的结果，07-subagent.md「子代理自己的后台工作」）。
+   * 与 subagentStall 相同：App 的 schema 会剥掉它；CLI 用它把中间通知排除在「消费了后台 Agent 结果」的埋点之外。
+   */
+  subagentInterim?: true;
 }
 
 /**
@@ -480,6 +520,10 @@ export function boundWorkflowLaunchMeta(input: WorkflowLaunchMeta): WorkflowLaun
 }
 
 export interface TurnStartedPayloadBase {
+  /** 由持久化接纳历史确认；旧历史无法确认时缺省。 */
+  isFirstMessage?: boolean;
+  /** 当前输入/后台因果链的客户端来源，仅用于统计。 */
+  inputOrigin?: "desktop" | "mobile";
   /** 执行入口的单调 epoch 毫秒；hooks/持久化发生在 TurnStarted 发布前，不能据发布时间反推执行开始。 */
   executionStartedAt?: number;
   turnNumber: number;
@@ -537,6 +581,8 @@ export interface TurnSteerQueuedPayload {
   commandKind?: TurnSteerCommandKind;
   source?: TurnSteerSource;
   inputPresentation?: RuntimeInputPresentation;
+  /** Host 准入注入的可信 automation 身份；禁止从追踪字段恢复。 */
+  automationId?: string;
   /** 当前排队输入消费时不向 provider 暴露的工具名。 */
   toolDisallowlist?: readonly string[];
   /** 投递语义：queue=消费时切新 product turn；guide=内联当前轮。 */
@@ -566,6 +612,20 @@ export interface TurnSteerDispatchChangedPayload {
   reservationId?: string;
   state: "queued" | "reserved" | "promoting";
   targetTurnId: TurnId;
+}
+
+/** editorId = 单个窗口/标签页的编辑器实例；clientId 同设备多窗口共享，不能单独作为归属。 */
+export interface PendingInputEditLock {
+  editorId: string;
+  clientId: string;
+  inputOrigin?: "desktop" | "mobile";
+}
+
+export interface TurnSteerEditLockChangedPayload {
+  pendingInputId: string;
+  targetTurnId: TurnId;
+  /** 缺省 = 已释放。 */
+  editLock?: PendingInputEditLock;
 }
 
 export interface QueueAutoDrainChangedPayload {
@@ -796,6 +856,8 @@ export type ModelNetworkStatusPayload = ModelNetworkStatusEvent;
 export type ModelAnomalyWarningCategory =
   | "tool_call_budget"
   | "repeated_tool_call"
+  | "repeated_tool_result"
+  | "repetition_loop"
   | "provider_finish_mismatch"
   | "malformed_tool_call";
 
@@ -857,6 +919,9 @@ export interface ModelCompletePayload {
 }
 
 export interface TurnFileChangeSummary {
+  messageId?: string;
+  discontinuous?: boolean;
+  version?: number;
   additions: number;
   deletions: number;
   files: number;
@@ -864,6 +929,8 @@ export interface TurnFileChangeSummary {
 }
 
 export interface TurnFileChangeSummaryItem {
+  checkpointMissing?: boolean;
+  discontinuous?: boolean;
   additions: number;
   deletions: number;
   path: string;
@@ -977,6 +1044,8 @@ export interface BackgroundTaskPayloadBase {
   childSessionId?: SessionId | string;
   blocked?: boolean;
   blockedReason?: "interactive_prompt_detected" | "no_output_progress" | string;
+  /** 后台子代理 parked：这一轮已结束，在等它自己的后台工作；任务仍是 running。 */
+  parked?: boolean;
   cancellable?: boolean;
   cancelRequestedAt?: Date;
   command?: string;
@@ -1017,6 +1086,8 @@ export interface DynamicWorkflowRunProgressPayload {
   runId: string;
   /** 发起这次 run 的 CreateWorkflow 工具调用（工具卡 → 详情页的关联键）。 */
   toolCallId?: ToolCallId | string;
+  /** 冷恢复按 run 行补出的结算，不占用真实 journal 事件水位。 */
+  syntheticSettlement?: boolean;
   /** journal sequence（`appendEvent` 单调分配）；事件日志的 cursor 与它同一把尺。 */
   sequence: number;
   /** 引擎事件种类：run-started / actor-created / node-* / usage-updated / log / report / phase-entered / run-settled。 */
@@ -1133,6 +1204,13 @@ export interface WorkspaceHookReviewSupersededPayload {
 // pendingCount = configuredEnabled && admissionClass === "pending" 的声明数;
 // pendingCount === 0 → 投影层将 snapshot.workspaceHookAdmission 置 null(提示条消失)。
 export interface WorkspaceHookAdmissionUpdatedPayload {
+  pendingCount: number;
+  bundleDigest: string;
+  workspaceIdentity?: string;
+}
+
+/** MCP 的声明集合摘要仅供提示去重；逐条授权仍使用各自的 declarationDigest。 */
+export interface WorkspaceMcpAdmissionUpdatedPayload {
   pendingCount: number;
   bundleDigest: string;
   workspaceIdentity?: string;
@@ -1297,6 +1375,7 @@ export type SessionEventPayload =
   | SessionCreatedPayload
   | SessionResumedPayload
   | SessionForkedPayload
+  | WorktreeCreatedPayload
   | SessionCompactedPayload
   | SessionTitleUpdatedPayload
   | SessionModeChangedPayload
@@ -1305,6 +1384,7 @@ export type SessionEventPayload =
   | TurnSteerQueuedPayload
   | TurnSteerDeliveryChangedPayload
   | TurnSteerDispatchChangedPayload
+  | TurnSteerEditLockChangedPayload
   | TurnSteerDrainedPayload
   | TurnSteerReorderedPayload
   | QueueAutoDrainChangedPayload
@@ -1355,6 +1435,7 @@ export type SessionEventPayload =
   | WorkspaceHookReviewSettledPayload
   | WorkspaceHookReviewSupersededPayload
   | WorkspaceHookAdmissionUpdatedPayload
+  | WorkspaceMcpAdmissionUpdatedPayload
   | HookRunLifecyclePayload
   | CompactLifecyclePayload
   | MicrocompactBoundaryEventPayload
