@@ -999,8 +999,8 @@ describe("localTaskApiResponder", () => {
     expect(body.events.map((event) => event.seq - body.events[0]!.seq)).toEqual([0, 1, 2]);
   });
 
-  it("events：高水位被淘汰的任务重建时同样从时间纪元起编，旧水位 after=2 → resync", async () => {
-    const { responder, posted, eventListeners } = createHarness();
+  it("events：高水位被淘汰的任务重建时不接旧编号——释放前 nextSeq 为 H，重建后 after=H → resync", async () => {
+    const { responder, posted, eventListeners } = createHarness({}, undefined, FIXED_SEQ_EPOCH);
     const send = (id: string, taskId: string) =>
       responder.handleRequest(
         request(id, {
@@ -1011,9 +1011,16 @@ describe("localTaskApiResponder", () => {
           delivery: "auto",
         }),
       );
+    const eventsBody = async (id: string, taskId: string, after: number) => {
+      await responder.handleRequest(
+        request(id, { kind: "events", workspacePath: WORKSPACE, taskId, after, waitMs: 0 }),
+      );
+      return posted.at(-1)!.body as { nextSeq?: number; resync?: true };
+    };
     // 第一个任务先建缓冲，再有 10000 个任务建缓冲；一次回收按建缓冲先后释放全部，
     // 高水位表超上限，第一个任务的高水位被淘汰。
     await send("r0", TASK_ID);
+    const highWater = (await eventsBody("r0-events", TASK_ID, 0)).nextSeq!;
     for (let index = 0; index < 10_000; index += 1) await send(`r-${index}`, `task-other-${index}`);
     await responder.handleRequest(
       request("rc", { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds: [] }),
@@ -1023,25 +1030,50 @@ describe("localTaskApiResponder", () => {
     await send("r1", TASK_ID);
     eventListeners.at(-1)!({ type: "task_run_started", turnId: "t1" });
     eventListeners.at(-1)!({ type: "task_run_started", turnId: "t2" });
+    // 高水位若没被淘汰，重建会接着 H 编号、after=H 照常接着收；被淘汰则只能 resync。
+    expect(await eventsBody("r2", TASK_ID, highWater)).toEqual({ resync: true });
+  }, 30_000);
+
+  it("events：时钟固定时连建两个新缓冲，第二个起点 = 第一个已发出的最大 seq + 1", async () => {
+    const { responder, posted, eventListeners } = createHarness({}, undefined, () => 1_000);
+    await responder.handleRequest(
+      request("r1", {
+        kind: "send",
+        workspacePath: WORKSPACE,
+        taskId: TASK_ID,
+        text: "hi",
+        delivery: "auto",
+      }),
+    );
+    eventListeners[0]!({ type: "task_run_started", turnId: "t1" });
+    eventListeners[0]!({ type: "task_run_started", turnId: "t2" });
+    // 第一个缓冲起点 1000：input.queued 1001，两条流事件 1002、1003。
     await responder.handleRequest(
       request("r2", {
         kind: "events",
         workspacePath: WORKSPACE,
-        taskId: TASK_ID,
-        after: 2,
+        taskId: "task-2",
+        after: 0,
         waitMs: 0,
       }),
     );
-    expect(posted.at(-1)).toMatchObject({ ok: true, status: 200, body: { resync: true } });
-  }, 30_000);
+    expect(posted.at(-1)).toMatchObject({ body: { events: [], nextSeq: 1_004 } });
+  });
 
-  it("events：终态修剪后重建的缓冲接着旧高水位编号——新缓冲涨到 ≥ 旧 after 时旧水位仍回 resync，恰为高水位的接着收", async () => {
-    const { responder, posted, eventListeners, terminalListeners } = createHarness(
-      {},
-      undefined,
-      FIXED_SEQ_EPOCH,
-    );
-    const eventsAfter = async (id: string, after: number) => {
+  it("events：时钟回拨后高水位被淘汰的任务，重建起点仍大于旧 after", async () => {
+    let clock = 5_000;
+    const { responder, posted, eventListeners } = createHarness({}, undefined, () => clock);
+    const send = (id: string, taskId: string) =>
+      responder.handleRequest(
+        request(id, {
+          kind: "send",
+          workspacePath: WORKSPACE,
+          taskId,
+          text: "hi",
+          delivery: "auto",
+        }),
+      );
+    const eventsBody = async (id: string, after: number) => {
       await responder.handleRequest(
         request(id, {
           kind: "events",
@@ -1051,40 +1083,23 @@ describe("localTaskApiResponder", () => {
           waitMs: 0,
         }),
       );
-      return posted.at(-1)!.body as {
-        events?: Array<{ seq: number }>;
-        nextSeq?: number;
-        resync?: true;
-      };
+      return posted.at(-1)!.body as { nextSeq?: number; resync?: true };
     };
-    await responder.handleRequest(
-      request("r1", { kind: "create", workspacePath: WORKSPACE, prompt: "hi" }),
-    );
-    for (const turnId of ["t1", "t2", "t3"])
-      eventListeners[0]!({ type: "task_run_started", turnId });
-    terminalListeners[0]!({ outcome: "succeeded" });
-    await new Promise((resolve) => setTimeout(resolve, 30)); // 修剪落地，旧高水位 3
-
-    // send 懒重建缓冲，新一轮产生 4 条事件（新缓冲的 seq 已越过旧 after=2）。
-    await responder.handleRequest(
-      request("r2", {
-        kind: "send",
-        workspacePath: WORKSPACE,
-        taskId: TASK_ID,
-        text: "again",
-        delivery: "auto",
-      }),
-    );
-    for (const turnId of ["n1", "n2", "n3", "n4"]) {
-      eventListeners.at(-1)!({ type: "task_run_started", turnId });
+    await send("r0", TASK_ID);
+    for (let index = 0; index < 20_000; index += 1) {
+      eventListeners[0]!({ type: "task_run_started", turnId: `t${index}` });
     }
+    const oldAfter = (await eventsBody("r0-events", 0)).nextSeq!;
+    clock = 0; // 时钟回拨
+    for (let index = 0; index < 10_000; index += 1) await send(`r-${index}`, `task-other-${index}`);
+    await responder.handleRequest(
+      request("rc", { kind: "reclaim", workspacePath: WORKSPACE, viewedTaskIds: [] }),
+    );
 
-    expect(await eventsAfter("r3", 2)).toEqual({ resync: true });
-    const caughtUp = await eventsAfter("r4", 3);
-    // 新缓冲从 4 编号：send 的 input.queued 是 4，新一轮 4 条是 5..8。
-    expect(caughtUp.nextSeq).toBe(8);
-    expect(caughtUp.events?.map((event) => event.seq)).toEqual([4, 5, 6, 7, 8]);
-  });
+    const rebuilt = await eventsBody("r1", 0);
+    expect(rebuilt.nextSeq!).toBeGreaterThan(oldAfter);
+    expect(await eventsBody("r2", oldAfter)).toEqual({ resync: true });
+  }, 30_000);
 
   it("create：renameTask 失败（发生在 sendPrompt 成功后）→ 201 + warning=rename_failed", async () => {
     const renamed = createHarness({

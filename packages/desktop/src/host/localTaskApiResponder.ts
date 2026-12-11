@@ -144,14 +144,15 @@ export function createLocalTaskApiResponder(deps: {
   /** taskId → 被释放缓冲的最后 seq：重建时从它之后接着编号，旧水位落在新缓冲起点之前即回 resync，
    * 不会把新一轮事件当成旧水位之后的事件静默跳过。重建时取走；按释放先后有界保留。 */
   const releasedSeqHighWater = new Map<string, number>();
-  /** 上一个时间纪元起点：没有高水位的新缓冲（首次建缓冲、Host 换进程或应用重启、高水位被淘汰）从
-   * max(当前毫秒时间, 上一个起点 + 1) 起编——本进程内严格递增，跨进程也大于旧进程里的编号，旧 after
-   * 必然落在新缓冲之外而回 resync。毫秒时间远小于 2^53，seq 在 JSON 中仍是安全整数。 */
-  let lastSeqEpoch = -1;
+  /** 本进程已发出过的最大 seq（任何缓冲建立起点或追加事件时更新）。没有高水位的新缓冲（首次建缓冲、
+   * Host 换进程或应用重启、高水位被淘汰）从 max(当前毫秒时间, 已发出最大 seq + 1) 起编：本进程内新缓冲
+   * 无条件越过此前发出的任何编号，旧 after 必然落在新缓冲之外而回 resync；跨进程依赖系统时钟不回拨
+   * （新进程的毫秒时间大于旧进程发出的编号）。毫秒时间远小于 2^53，seq 在 JSON 中仍是安全整数。 */
+  let maxIssuedSeq = -1;
 
   function nextSeqEpoch(): number {
-    lastSeqEpoch = Math.max(now(), lastSeqEpoch + 1);
-    return lastSeqEpoch;
+    maxIssuedSeq = Math.max(now(), maxIssuedSeq + 1);
+    return maxIssuedSeq;
   }
   /** 正在回收（release 进行中）的 workspace：新请求须等它结清再进入服务层。 */
   const reclaimingWorkspaces = new Map<string, Promise<void>>();
@@ -303,6 +304,7 @@ export function createLocalTaskApiResponder(deps: {
     const buffer = buffers.get(taskId);
     if (!buffer) return;
     buffer.seq += 1;
+    if (buffer.seq > maxIssuedSeq) maxIssuedSeq = buffer.seq;
     buffer.events.push({ ...event, seq: buffer.seq, at: event.at ?? now() });
     if (buffer.events.length > MAX_EVENTS_PER_TASK) {
       buffer.events.splice(0, buffer.events.length - MAX_EVENTS_PER_TASK);
@@ -633,7 +635,7 @@ export function createLocalTaskApiResponder(deps: {
         return { status: 200, body: { events: [], nextSeq: rebuilt.seq } };
       }
       const buffer = existingBuffer;
-      // 客户端水位超过当前缓冲（时钟回拨后的新纪元、或客户端自造水位）：无从判定，整体重同步。
+      // 客户端水位超过当前缓冲（时钟回拨的新进程、或客户端自造水位）：无从判定，整体重同步。
       if (op.after > buffer.seq) return { status: 200, body: { resync: true } };
       const events = buffer.events.filter((event) => event.seq > op.after);
       const nextSeq = buffer.seq;
